@@ -1880,6 +1880,13 @@ def cmd_approvals(args):
     return status
 
 
+def cmd_vibecop(args):
+    """Dispatch `hermes vibecop <subcmd>` (fleet vibecop Guardian mode)."""
+    from hermes_cli.vibecop_cmd import cmd_vibecop as _vibecop_cmd
+
+    return _vibecop_cmd(args)
+
+
 def cmd_config(args):
     """Configuration management."""
     from hermes_cli.config import config_command
@@ -2954,8 +2961,8 @@ def _cli_handlers() -> _CliHandlers:
         cmd_plugins=cmd_plugins, cmd_profile=cmd_profile, cmd_project=cmd_project, cmd_prompt_size=cmd_prompt_size,
         cmd_proxy=cmd_proxy, cmd_security=cmd_security, cmd_setup=cmd_setup, cmd_skills=cmd_skills,
         cmd_skin=cmd_skin, cmd_slack=cmd_slack, cmd_status=cmd_status, cmd_tools=cmd_tools,
-        cmd_uninstall=cmd_uninstall, cmd_update=cmd_update, cmd_verify=cmd_verify, cmd_webapp=cmd_webapp,
-        cmd_webhook=cmd_webhook, cmd_whatsapp=cmd_whatsapp, cmd_whatsapp_cloud=cmd_whatsapp_cloud,
+        cmd_uninstall=cmd_uninstall, cmd_update=cmd_update, cmd_verify=cmd_verify, cmd_vibecop=cmd_vibecop,
+        cmd_webapp=cmd_webapp, cmd_webhook=cmd_webhook, cmd_whatsapp=cmd_whatsapp, cmd_whatsapp_cloud=cmd_whatsapp_cloud,
     )
 
 

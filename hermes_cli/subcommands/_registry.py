@@ -64,6 +64,7 @@ class CliHandlers:
     cmd_uninstall: Callable
     cmd_update: Callable
     cmd_verify: Callable
+    cmd_vibecop: Callable
     cmd_webapp: Callable
     cmd_webhook: Callable
     cmd_whatsapp: Callable
@@ -273,6 +274,12 @@ def _reg_approvals(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.subcommands.approvals import build_approvals_parser
 
     build_approvals_parser(sp, cmd_approvals=h.cmd_approvals)
+
+
+def _reg_vibecop(sp, _p, h: CliHandlers) -> None:
+    from hermes_cli.subcommands.vibecop import build_vibecop_parser
+
+    build_vibecop_parser(sp, cmd_vibecop=h.cmd_vibecop)
 
 
 def _reg_dump(sp, _p, h: CliHandlers) -> None:
@@ -537,6 +544,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("verify",), _reg_verify),
     SubcommandEntry(("security",), _reg_security),
     SubcommandEntry(("approvals",), _reg_approvals),
+    SubcommandEntry(("vibecop",), _reg_vibecop),
     SubcommandEntry(("dump",), _reg_dump),
     SubcommandEntry(("debug",), _reg_debug),
     SubcommandEntry(("backup",), _reg_backup),
