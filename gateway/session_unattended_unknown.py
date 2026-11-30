@@ -30,8 +30,21 @@ def is_unattended(row) -> bool:
     # A webhook delivery: the provider already got its 202 and nobody can be asked to resend it.
     # A Kanban card attempt (#134889 KB-8): the dispatcher's marker, committed only by
     # ``SessionAuthority.submit(_kanban_card=...)``; a card row main minted without it still pauses.
-    return ('local_automation_v1' in payload or 'kanban_card_v1' in payload
-            or 'automation' in native or 'webhook_delivery' in native)
+    if ('local_automation_v1' in payload or 'kanban_card_v1' in payload
+            or 'automation' in native or 'webhook_delivery' in native):
+        return True
+    # === NATS-INBOX UNATTENDED START ===
+    # A NATS-inbox automation delivery (e.g. github-watcher, peer agent) has no person waiting
+    # to resend it if lost across a restart (sackheads/romar#528).
+    source = native.get('source') if isinstance(native, dict) else None
+    if isinstance(source, dict) and source.get('platform') == 'nats_inbox':
+        user_name = source.get('user_name') or ''
+        user_id = source.get('user_id') or ''
+        if ((isinstance(user_name, str) and user_name.startswith('agent:'))
+                or (isinstance(user_id, str) and user_id.startswith('agent:'))):
+            return True
+    # === NATS-INBOX UNATTENDED END ===
+    return False
 
 
 def _unattended_unknown(records):
