@@ -18,6 +18,7 @@ extraction of the *original* deployed state (Sept-10 base) lives on the
 | 3 | **relax reboot blocklist** | `tools/approval_detection.py` | Comments out the hardline `shutdown`/`reboot`/`halt`/`poweroff` patterns so Rune can legitimately reboot hosts. |
 | 4 | **cross-platform delivery router** | `gateway/platforms/base.py` | `set_session_store()` / `set_delivery_router()` on the base adapter, so the nats-inbox plugin can check active sessions and route outbound messages cross-platform. |
 | 5 | **nats extra** | `pyproject.toml`, `uv.lock`, `docs/fleet/POST_UPGRADE.md` | Declares `nats-py` as a `nats` extra (folded into `all`) so `uv sync` keeps the nats-inbox plugin's dependency. Absent upstream. |
+| 6 | **nats-inbox unattended unknown** | `gateway/session_unattended_unknown.py`, `tests/gateway/test_unknown_automation_settles.py` | Recognizes `nats_inbox` admissions (`native_text_v1.source.platform == 'nats_inbox'`) in `is_unattended()` so lost inter-agent/automation turns settle `interrupted` instead of fencing the FIFO (`romar#528`). |
 
 ## Dropped (already upstream — do not re-apply)
 
@@ -38,6 +39,8 @@ marked site. The sentinel is part of the patch, not decoration.
 - **vibecop Guardian mode** — `# === VIBECOP START/END ===` at the two hooks in
   `tools/approval_smart.py` (`_smart_approve` prompt selection, `_smart_verdict`
   activity recording). The bulk of the logic is isolated in `tools/vibecop_guardian.py`.
+- **nats-inbox unattended unknown** — `# === NATS-INBOX UNATTENDED START/END ===` in
+  `gateway/session_unattended_unknown.py` (`is_unattended`).
 - Remaining patches (reboot blocklist, delivery router, nats) are **not yet**
   sentinel-marked — a gap inherited from the original capture commit.
 

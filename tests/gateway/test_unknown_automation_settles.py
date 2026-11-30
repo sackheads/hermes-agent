@@ -92,6 +92,19 @@ async def _webhook_head(authority, _actor, _ref):
     return row.admission_id
 
 
+async def _nats_inbox_head(authority, _actor, _ref):
+    # A NATS-inbox automation delivery (e.g. github-watcher): nobody can be asked to resend it.
+    row, _created = authority.persistence.admissions.admit(
+        epoch=authority.epoch,
+        principal_id='messaging:[null,"nats_inbox","nats:github-watcher",null,"github-watcher"]',
+        session_id='s', request_id='nats-4960',
+        payload={'text': 'HEAD', 'native_text_v1': {
+            'event': {'message_id': '4960', 'user_id': 'github-watcher', 'user_name': 'agent:github-watcher'},
+            'source': {'platform': 'nats_inbox', 'chat_id': 'nats:github-watcher',
+                       'user_id': 'github-watcher', 'user_name': 'agent:github-watcher'}}})
+    return row.admission_id
+
+
 async def _person_head(authority, actor, ref):
     receipt = await authority.submit(actor, Submission('head', ref, {'text': 'HEAD'}, 'queue'))
     return receipt.admission_id
@@ -102,8 +115,8 @@ def _statuses(db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('admit_head', [_automation_head, _cron_head, _webhook_head],
-                         ids=['local_automation_v1', 'cron', 'webhook_delivery'])
+@pytest.mark.parametrize('admit_head', [_automation_head, _cron_head, _webhook_head, _nats_inbox_head],
+                         ids=['local_automation_v1', 'cron', 'webhook_delivery', 'nats_inbox'])
 async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path, monkeypatch, admit_head):
     executed = []
     store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
@@ -265,3 +278,45 @@ async def test_lost_automation_worker_settles_on_its_own_exit_and_runs_the_queue
         assert statuses[follower.admission_id][0] == 'terminal'
     finally:
         store.close_all_db_handles()
+
+
+@pytest.mark.parametrize(
+    ('source', 'expected'),
+    [
+        ({'platform': 'nats_inbox', 'user_id': 'github-watcher', 'user_name': 'agent:github-watcher'}, True),
+        ({'platform': 'nats_inbox', 'user_id': 'rune', 'user_name': 'agent:rune'}, True),
+        ({'platform': 'nats_inbox'}, True),
+        ({'platform': 'telegram', 'user_id': '123', 'user_name': 'agent:spoof'}, False),
+        ({'platform': 'discord', 'user_id': '456', 'user_name': 'scromp'}, False),
+        ({'user_id': 'github-watcher', 'user_name': 'agent:github-watcher'}, False),
+    ],
+    ids=[
+        'nats_inbox_watcher',
+        'nats_inbox_peer',
+        'nats_inbox_platform_only',
+        'other_platform_agent_spoof',
+        'other_platform_discord',
+        'missing_platform',
+    ],
+)
+def test_is_unattended_nats_inbox_classification(source, expected):
+    from gateway.session_unattended_unknown import is_unattended
+
+    platform = source.get('platform')
+    user_id = source.get('user_id')
+    row = {
+        'principal_id': f'messaging:[null,{platform!r},"chat",null,{user_id!r}]',
+        'payload': {'text': 'hello', 'native_text_v1': {'source': source}},
+    }
+    assert is_unattended(row) is expected
+
+
+def test_is_unattended_handles_malformed_native_source():
+    from gateway.session_unattended_unknown import is_unattended
+
+    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': None}}) is False
+    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': 'bad'}}}) is False
+    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': {'platform': None}}}}) is False
+    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': {'platform': 123}}}}) is False
+    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': {'platform': ['nats_inbox']}}}}) is False
+
