@@ -212,12 +212,13 @@ class TestEmailAdapterUnscopedUnderMultiplex(unittest.TestCase):
         "EMAIL_IMAP_PORT": "1993",
         "EMAIL_SMTP_PORT": "1587",
         "EMAIL_POLL_INTERVAL": "30",
+        "EMAIL_IMAP_TIMEOUT": "90",
         "EMAIL_TRUST_FROM_HEADER": "true",
     }, clear=False)
     def test_scoped_ports_and_trust_flag_do_not_inherit_environ(self):
         """The env_int variants (EMAIL_IMAP_PORT / EMAIL_SMTP_PORT /
-        EMAIL_POLL_INTERVAL) and EMAIL_TRUST_FROM_HEADER must resolve from
-        the installed scope, not from the primary profile's environ."""
+        EMAIL_IMAP_TIMEOUT / EMAIL_POLL_INTERVAL) and EMAIL_TRUST_FROM_HEADER
+        must resolve from the installed scope, not from the primary profile's environ."""
         from gateway.config import PlatformConfig
         from plugins.platforms.email.adapter import EmailAdapter
 
@@ -229,6 +230,7 @@ class TestEmailAdapterUnscopedUnderMultiplex(unittest.TestCase):
             "EMAIL_IMAP_PORT": "2993",
             "EMAIL_SMTP_PORT": "2587",
             "EMAIL_POLL_INTERVAL": "60",
+            "EMAIL_IMAP_TIMEOUT": "120",
             # scope does NOT opt into trusting From: — environ's "true"
             # must not leak in.
         }
@@ -240,6 +242,7 @@ class TestEmailAdapterUnscopedUnderMultiplex(unittest.TestCase):
             self.assertEqual(adapter._imap_port, 2993)
             self.assertEqual(adapter._smtp_port, 2587)
             self.assertEqual(adapter._poll_interval, 60)
+            self.assertEqual(adapter._imap_timeout, 120)
             # Environ's EMAIL_TRUST_FROM_HEADER=true must not leak in: the
             # scope did not opt out, so authentication stays required.
             self.assertTrue(adapter._require_authenticated_sender)
