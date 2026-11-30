@@ -284,18 +284,28 @@ async def test_lost_automation_worker_settles_on_its_own_exit_and_runs_the_queue
     ('source', 'expected'),
     [
         ({'platform': 'nats_inbox', 'user_id': 'github-watcher', 'user_name': 'agent:github-watcher'}, True),
-        ({'platform': 'nats_inbox', 'user_id': 'agent:worker', 'user_name': None}, True),
-        ({'platform': 'nats_inbox', 'user_id': 'human', 'user_name': 'human'}, False),
-        ({'platform': 'nats_inbox', 'user_id': None, 'user_name': None}, False),
+        ({'platform': 'nats_inbox', 'user_id': 'rune', 'user_name': 'agent:rune'}, True),
+        ({'platform': 'nats_inbox'}, True),
         ({'platform': 'telegram', 'user_id': '123', 'user_name': 'agent:spoof'}, False),
+        ({'platform': 'discord', 'user_id': '456', 'user_name': 'scromp'}, False),
+        ({'user_id': 'github-watcher', 'user_name': 'agent:github-watcher'}, False),
     ],
-    ids=['nats_user_name_agent', 'nats_user_id_agent', 'nats_non_agent', 'nats_missing_identity', 'other_platform_agent'],
+    ids=[
+        'nats_inbox_watcher',
+        'nats_inbox_peer',
+        'nats_inbox_platform_only',
+        'other_platform_agent_spoof',
+        'other_platform_discord',
+        'missing_platform',
+    ],
 )
 def test_is_unattended_nats_inbox_classification(source, expected):
     from gateway.session_unattended_unknown import is_unattended
 
+    platform = source.get('platform')
+    user_id = source.get('user_id')
     row = {
-        'principal_id': f'messaging:[null,{source["platform"]!r},"chat",null,{source["user_id"]!r}]',
+        'principal_id': f'messaging:[null,{platform!r},"chat",null,{user_id!r}]',
         'payload': {'text': 'hello', 'native_text_v1': {'source': source}},
     }
     assert is_unattended(row) is expected
@@ -306,7 +316,7 @@ def test_is_unattended_handles_malformed_native_source():
 
     assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': None}}) is False
     assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': 'bad'}}}) is False
-    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': {
-        'platform': 'nats_inbox', 'user_id': 123, 'user_name': None,
-    }}}}) is False
+    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': {'platform': None}}}}) is False
+    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': {'platform': 123}}}}) is False
+    assert is_unattended({'principal_id': 'messaging:x', 'payload': {'native_text_v1': {'source': {'platform': ['nats_inbox']}}}}) is False
 

@@ -18,7 +18,7 @@ extraction of the *original* deployed state (Sept-10 base) lives on the
 | 3 | **relax reboot blocklist** | `tools/approval_detection.py` | Comments out the hardline `shutdown`/`reboot`/`halt`/`poweroff` patterns so Rune can legitimately reboot hosts. |
 | 4 | **cross-platform delivery router** | `gateway/platforms/base.py` | `set_session_store()` / `set_delivery_router()` on the base adapter, so the nats-inbox plugin can check active sessions and route outbound messages cross-platform. |
 | 5 | **nats extra** | `pyproject.toml`, `uv.lock`, `docs/fleet/POST_UPGRADE.md` | Declares `nats-py` as a `nats` extra (folded into `all`) so `uv sync` keeps the nats-inbox plugin's dependency. Absent upstream. |
-| 6 | **nats-inbox unattended unknown** | `gateway/session_unattended_unknown.py`, `tests/gateway/test_unknown_automation_settles.py` | Recognizes `nats_inbox` automation deliveries (`source.user_name` / `user_id` starting with `agent:`) in `is_unattended()` so lost turns settle `interrupted` instead of fencing the FIFO (`romar#528`). |
+| 6 | **nats-inbox unattended unknown** | `gateway/session_unattended_unknown.py`, `tests/gateway/test_unknown_automation_settles.py` | Recognizes `nats_inbox` admissions (`native_text_v1.source.platform == 'nats_inbox'`) in `is_unattended()` so lost inter-agent/automation turns settle `interrupted` instead of fencing the FIFO (`romar#528`). |
 
 ## Dropped (already upstream — do not re-apply)
 

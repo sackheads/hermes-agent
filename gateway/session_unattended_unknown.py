@@ -34,15 +34,13 @@ def is_unattended(row) -> bool:
             or 'automation' in native or 'webhook_delivery' in native):
         return True
     # === NATS-INBOX UNATTENDED START ===
-    # A NATS-inbox automation delivery (e.g. github-watcher, peer agent) has no person waiting
-    # to resend it if lost across a restart (sackheads/romar#528).
+    # Every nats_inbox admission is an inter-agent / automation delivery over the
+    # fleet NATS coordination bus (e.g. github-watcher, peer agents); no interactive
+    # human sits on a nats_inbox session to issue /discard if a turn is lost across
+    # a restart (sackheads/romar#528).
     source = native.get('source') if isinstance(native, dict) else None
     if isinstance(source, dict) and source.get('platform') == 'nats_inbox':
-        user_name = source.get('user_name') or ''
-        user_id = source.get('user_id') or ''
-        if ((isinstance(user_name, str) and user_name.startswith('agent:'))
-                or (isinstance(user_id, str) and user_id.startswith('agent:'))):
-            return True
+        return True
     # === NATS-INBOX UNATTENDED END ===
     return False
 
