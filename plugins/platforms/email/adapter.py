@@ -47,6 +47,12 @@ _AUTOMATED_HEADERS = {"Auto-Submitted": lambda v: v.lower() != "no",
                       "X-Auto-Response-Suppress": lambda v: bool(v), "List-Unsubscribe": lambda v: bool(v)}
 MAX_MESSAGE_LENGTH = 50_000  # Gmail-safe max length per email body
 SMTP_CONNECT_TIMEOUT = 30
+# === EMAIL IMAP TIMEOUT START ===
+# The synchronous connect() probe (login+select+search) runs on the asyncio event loop; cap its
+# IMAP socket timeout at the 30s platform-connect budget so a stalled server can't freeze the
+# gateway. The off-loop fetch path keeps the full EMAIL_IMAP_TIMEOUT.
+IMAP_PROBE_CONNECT_TIMEOUT = 30
+# === EMAIL IMAP TIMEOUT END ===
 _TRUTHY = {"true", "1", "yes"}
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 # Charset labels seen in the wild that Python's codec registry doesn't know: "unknown-8bit"/"x-unknown" are
@@ -485,6 +491,14 @@ class EmailAdapter(BasePlatformAdapter):
         self._password = _get_secret("EMAIL_PASSWORD", "")
         self._imap_host = setting("EMAIL_IMAP_HOST", "imap_host").strip()
         self._imap_port = _esecret_int("EMAIL_IMAP_PORT", 993)
+        # === EMAIL IMAP TIMEOUT START ===
+        # IMAP socket read timeout. Gmail/Outlook IMAP can stall past the old hardcoded 30s when
+        # throttled or on a slow egress, tripping a fatal "read operation timed out" + reconnect loop
+        # on every poll. 90s rides out a throttle window; overridable via EMAIL_IMAP_TIMEOUT.
+        # Non-positive values (0/-5, a common "disable timeout" convention) crash imaplib, so clamp.
+        raw_timeout = _esecret_int("EMAIL_IMAP_TIMEOUT", 90)
+        self._imap_timeout = raw_timeout if raw_timeout > 0 else 90
+        # === EMAIL IMAP TIMEOUT END ===
         self._imap_security = _normalize_security(setting("EMAIL_IMAP_SECURITY", "imap_security"))
         self._imap_tls_verify = tls_verify("EMAIL_IMAP_TLS_VERIFY", "imap_tls_verify")
         self._smtp_host = setting("EMAIL_SMTP_HOST", "smtp_host").strip()
@@ -523,11 +537,14 @@ class EmailAdapter(BasePlatformAdapter):
         except (ValueError, TypeError):
             self._seen_uids = set(list(self._seen_uids)[-self._seen_uids_max // 2:])
 
-    def _connect_imap(self) -> imaplib.IMAP4:
+    def _connect_imap(self, timeout: Optional[int] = None) -> imaplib.IMAP4:
         """Create an IMAP connection using implicit TLS, STARTTLS, or plaintext."""
+        # === EMAIL IMAP TIMEOUT START ===
+        timeout = self._imap_timeout if timeout is None else timeout
         if self._imap_security == "tls":
-            return imaplib.IMAP4_SSL(self._imap_host, self._imap_port, timeout=30, ssl_context=_tls_context(self._imap_tls_verify, self._imap_host))
-        imap = imaplib.IMAP4(self._imap_host, self._imap_port, timeout=30)
+            return imaplib.IMAP4_SSL(self._imap_host, self._imap_port, timeout=timeout, ssl_context=_tls_context(self._imap_tls_verify, self._imap_host))
+        imap = imaplib.IMAP4(self._imap_host, self._imap_port, timeout=timeout)
+        # === EMAIL IMAP TIMEOUT END ===
         if self._imap_security == "starttls":
             try:
                 imap.starttls(ssl_context=_tls_context(self._imap_tls_verify, self._imap_host))
@@ -537,14 +554,16 @@ class EmailAdapter(BasePlatformAdapter):
         return imap
 
     @contextmanager
-    def _inbox(self):
+    def _inbox(self, timeout: Optional[int] = None):
         """Logged-in IMAP handle on INBOX; always ``_close_imap``-ed on exit (a login/select failure used to leak one fd per reconnect)."""
         # Test IMAP connection. The handle is closed in ``finally`` — before this, a failure in
         # login/select/search left the TCP socket open with no owner, leaking one fd per connect attempt.
         # Under the gateway's reconnect watcher (fresh adapter instance per retry) against an
         # unreachable/proxied host this grew monotonically until fd exhaustion on macOS's 256 soft limit
         # (#79889).
-        imap = self._connect_imap()
+        # === EMAIL IMAP TIMEOUT START ===
+        imap = self._connect_imap(timeout=timeout)
+        # === EMAIL IMAP TIMEOUT END ===
         try:
             imap.login(self._address, self._password)
             _send_imap_id(imap)
@@ -574,7 +593,9 @@ class EmailAdapter(BasePlatformAdapter):
     def _probe_imap(self, is_reconnect: bool) -> bool:
         """Connection test + seen-UID baseline. Sets a fatal error and returns False on failure."""
         try:
-            with self._inbox() as imap:
+            # === EMAIL IMAP TIMEOUT START ===
+            with self._inbox(timeout=min(self._imap_timeout, IMAP_PROBE_CONNECT_TIMEOUT)) as imap:
+            # === EMAIL IMAP TIMEOUT END ===
                 snapshot = self._seen_uids_snapshot.get(self._address)
                 if is_reconnect and snapshot is not None:
                     # Same-process reconnect: restore the previous adapter's baseline so mail that

@@ -75,14 +75,17 @@ class TestImapResponseGuard(unittest.TestCase):
 class TestTransportSecurity(unittest.TestCase):
     """platforms.email.extra.imap_security / smtp_security select the transport (#99641)."""
 
-    def _adapter(self, **extra):
+    def _adapter(self, env=None, **extra):
         from gateway.config import PlatformConfig
 
-        with patch.dict(os.environ, {
+        environ = {
             "EMAIL_ADDRESS": "hermes@test.com", "EMAIL_PASSWORD": "secret",
             "EMAIL_IMAP_HOST": "127.0.0.1", "EMAIL_IMAP_PORT": "1143",
             "EMAIL_SMTP_HOST": "127.0.0.1", "EMAIL_SMTP_PORT": "1025",
-        }, clear=True):
+        }
+        if env:
+            environ.update(env)
+        with patch.dict(os.environ, environ, clear=True):
             from plugins.platforms.email.adapter import EmailAdapter
 
             return EmailAdapter(PlatformConfig(enabled=True, extra=extra))
@@ -93,9 +96,37 @@ class TestTransportSecurity(unittest.TestCase):
         with patch("imaplib.IMAP4", return_value=imap) as imap_cls, \
              patch("imaplib.IMAP4_SSL") as imap_ssl_cls:
             self.assertIs(adapter._connect_imap(), imap)
-        imap_cls.assert_called_once_with("127.0.0.1", 1143, timeout=30)
+        imap_cls.assert_called_once_with("127.0.0.1", 1143, timeout=90)
         imap_ssl_cls.assert_not_called()
         imap.starttls.assert_called_once()
+
+    def test_imap_timeout_env_override_flows_to_both_imap_constructors(self):
+        # Default tls path -> IMAP4_SSL.
+        adapter = self._adapter(env={"EMAIL_IMAP_TIMEOUT": "120"})
+        self.assertEqual(adapter._imap_timeout, 120)
+        with patch("imaplib.IMAP4_SSL") as imap_ssl_cls:
+            adapter._connect_imap()
+        self.assertEqual(imap_ssl_cls.call_args.kwargs["timeout"], 120)
+        # starttls path -> IMAP4 (upgraded in place).
+        adapter = self._adapter(imap_security="starttls", imap_tls_verify=False, env={"EMAIL_IMAP_TIMEOUT": "120"})
+        with patch("imaplib.IMAP4", return_value=MagicMock()) as imap_cls:
+            adapter._connect_imap()
+        self.assertEqual(imap_cls.call_args.kwargs["timeout"], 120)
+
+    def test_non_positive_and_invalid_timeout_falls_back_to_default(self):
+        for value in ("0", "-5", "bogus"):
+            with self.subTest(value=value):
+                adapter = self._adapter(env={"EMAIL_IMAP_TIMEOUT": value})
+                self.assertEqual(adapter._imap_timeout, 90)
+
+    def test_probe_bounds_timeout_to_connect_budget(self):
+        # The synchronous connect() probe must cap its IMAP timeout at the 30s
+        # platform-connect budget even when EMAIL_IMAP_TIMEOUT is higher.
+        adapter = self._adapter(env={"EMAIL_IMAP_TIMEOUT": "120"})
+        with patch.object(adapter, "_inbox") as inbox:
+            inbox.return_value.__enter__.return_value.uid.return_value = ("OK", [b""])
+            self.assertTrue(adapter._probe_imap(is_reconnect=False))
+        inbox.assert_called_once_with(timeout=30)
 
     def test_unknown_mode_falls_back_to_secure_default(self):
         adapter = self._adapter(imap_security="bogus", smtp_security="bogus")
