@@ -19,6 +19,7 @@ extraction of the *original* deployed state (Sept-10 base) lives on the
 | 4 | **cross-platform delivery router** | `gateway/platforms/base.py` | `set_session_store()` / `set_delivery_router()` on the base adapter, so the nats-inbox plugin can check active sessions and route outbound messages cross-platform. |
 | 5 | **nats extra** | `pyproject.toml`, `uv.lock`, `docs/fleet/POST_UPGRADE.md` | Declares `nats-py` as a `nats` extra (folded into `all`) so `uv sync` keeps the nats-inbox plugin's dependency. Absent upstream. |
 | 6 | **nats-inbox unattended unknown** | `gateway/session_unattended_unknown.py`, `tests/gateway/test_unknown_automation_settles.py` | Recognizes `nats_inbox` admissions (`native_text_v1.source.platform == 'nats_inbox'`) in `is_unattended()` so lost inter-agent/automation turns settle `interrupted` instead of fencing the FIFO (`romar#528`). |
+| 7 | **email IMAP timeout configurable** | `plugins/platforms/email/adapter.py`, `tests/gateway/test_email_robustness.py`, `tests/gateway/test_email_secret_scope.py` | Makes the IMAP socket read timeout configurable via `EMAIL_IMAP_TIMEOUT` (default `90s`, raised from the hardcoded `30s`; non-positive/invalid values clamp back to `90`) and bounds the synchronous `connect()` probe to the `30s` platform-connect budget so a stalled server can't freeze the event loop. Upstream hardcodes `30`. |
 
 ## Dropped (already upstream — do not re-apply)
 
@@ -31,7 +32,7 @@ extraction of the *original* deployed state (Sept-10 base) lives on the
 
 ## Sentinel markers
 
-`grep -rn "=== .* START" --include="*.py" gateway/ hermes_cli/ tools/` lists every
+`grep -rn "=== .* START" --include="*.py" gateway/ hermes_cli/ tools/ plugins/` lists every
 marked site. The sentinel is part of the patch, not decoration.
 
 - **cross-channel awareness** — `# === CROSS-CHANNEL START/END ===` in `session.py`,
@@ -41,6 +42,9 @@ marked site. The sentinel is part of the patch, not decoration.
   activity recording). The bulk of the logic is isolated in `tools/vibecop_guardian.py`.
 - **nats-inbox unattended unknown** — `# === NATS-INBOX UNATTENDED START/END ===` in
   `gateway/session_unattended_unknown.py` (`is_unattended`).
+- **email IMAP timeout configurable** — `# === EMAIL IMAP TIMEOUT START/END ===` in
+  `plugins/platforms/email/adapter.py` (module constant, `__init__` config read, `_connect_imap`,
+  `_inbox`, `_probe_imap`).
 - Remaining patches (reboot blocklist, delivery router, nats) are **not yet**
   sentinel-marked — a gap inherited from the original capture commit.
 
