@@ -7,7 +7,7 @@ finds every one of our edits. It is the deploy/test target. The faithful
 extraction of the *original* deployed state (Sept-10 base) lives on the
 `sackheads/hermes-agent:fleet-patches` branch alongside the re-apply procedure.
 
-**Base:** upstream `7345f81a3b4` (2026-11-21).
+**Base:** upstream `679ef59795` (2026-12-18).
 
 ## Patch inventory
 
