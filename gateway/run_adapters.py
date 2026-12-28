@@ -932,6 +932,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         if platform == Platform.API_SERVER:
             from gateway.session_api_turn import recover_api_turns
             recover_api_turns(adapter)
+        router = getattr(self, "delivery_router", None)
+        if router is not None and callable(getattr(adapter, "set_delivery_router", None)):
+            adapter.set_delivery_router(router)
         self._sync_voice_mode_state_to_adapter(adapter)
         self._bind_voice_input_callback(adapter)
 
