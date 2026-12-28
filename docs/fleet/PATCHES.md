@@ -16,7 +16,7 @@ extraction of the *original* deployed state (Sept-10 base) lives on the
 | 1 | **cross-channel awareness** | `gateway/user_context_tracker.py`, `gateway/session.py`, `hermes_cli/commands.py`, `hermes_cli/config_defaults.py` | Detects session switches and injects cross-channel context gists. Upstream has no `user_context_tracker` module. |
 | 2 | **vibecop Guardian mode** | `tools/vibecop_guardian.py`, `hermes_cli/vibecop_cmd.py`, `hermes_cli/subcommands/vibecop.py`, `hermes_cli/main.py`, `hermes_cli/config_defaults.py`, `tools/approval_smart.py` | scromp's **vibecop Guardian mode** (project-aware smart approvals), ported to Python. Upstream has its *own* guardian concept (`tools/approval_smart.py`, `hermes_cli/subcommands/approvals.py`) — a different design, not a replacement. Ours lives in a standalone module (`vibecop_guardian.py`) so it never entangles with upstream's rewrite, exposes `hermes vibecop {status,init,refine}`, and reads `approvals.vibecop.*`. |
 | 3 | **relax reboot blocklist** | `tools/approval_detection.py` | Comments out the hardline `shutdown`/`reboot`/`halt`/`poweroff` patterns so Rune can legitimately reboot hosts. |
-| 4 | **cross-platform delivery router** | `gateway/platforms/base.py` | `set_session_store()` / `set_delivery_router()` on the base adapter, so the nats-inbox plugin can check active sessions and route outbound messages cross-platform. |
+| 4 | **cross-platform delivery router** | `gateway/platforms/base.py`, `gateway/run_adapters.py` | `set_session_store()` / `set_delivery_router()` on the base adapter and pre-connect wiring in `_wire_adapter_handlers()`, so the nats-inbox plugin can check active sessions and route outbound messages cross-platform. |
 | 5 | **nats extra** | `pyproject.toml`, `uv.lock`, `docs/fleet/POST_UPGRADE.md` | Declares `nats-py` as a `nats` extra (folded into `all`) so `uv sync` keeps the nats-inbox plugin's dependency. Absent upstream. |
 | 6 | **nats-inbox unattended unknown** | `gateway/session_unattended_unknown.py`, `tests/gateway/test_unknown_automation_settles.py` | Recognizes `nats_inbox` admissions (`native_text_v1.source.platform == 'nats_inbox'`) in `is_unattended()` so lost inter-agent/automation turns settle `interrupted` instead of fencing the FIFO (`romar#528`). |
 | 7 | **email IMAP timeout configurable** | `plugins/platforms/email/adapter.py`, `tests/gateway/test_email_robustness.py`, `tests/gateway/test_email_secret_scope.py` | Makes the IMAP socket read timeout configurable via `EMAIL_IMAP_TIMEOUT` (default `90s`, raised from the hardcoded `30s`; non-positive/invalid values clamp back to `90`) and bounds the synchronous `connect()` probe to the `30s` platform-connect budget so a stalled server can't freeze the event loop. Upstream hardcodes `30`. |
@@ -45,7 +45,9 @@ marked site. The sentinel is part of the patch, not decoration.
 - **email IMAP timeout configurable** — `# === EMAIL IMAP TIMEOUT START/END ===` in
   `plugins/platforms/email/adapter.py` (module constant, `__init__` config read, `_connect_imap`,
   `_inbox`, `_probe_imap`).
-- Remaining patches (reboot blocklist, delivery router, nats) are **not yet**
+- **cross-platform delivery router** — `# === DELIVERY ROUTER START/END ===` in
+  `gateway/run_adapters.py` (`_wire_adapter_handlers`).
+- Remaining patches (reboot blocklist, nats) are **not yet**
   sentinel-marked — a gap inherited from the original capture commit.
 
 ## Port notes (what changed vs the Sept-10 extraction)
