@@ -186,3 +186,213 @@ def test_format_switch_event_handles_empty_hint_and_stale():
     assert "voice-lounge" in rendered
     assert "125m ago, stale" in rendered
     assert rendered.endswith(".]")
+
+
+def test_repeat_switch_reannounces_after_new_origin_activity(tmp_path):
+    """romar#704 / hermes-agent#9: new activity in origin clears announced_switch_from/announced_at."""
+    tracker = UserContextTracker(
+        db_path=tmp_path / "tracker.db",
+        config={"injection_mode": "on-switch", "window_minutes": 30, "budget_minutes": 0},
+    )
+    runner = _DummyRunner()
+    try:
+        voice_src = _make_source(chat_id="chan-voice", chat_name="general-voice", chat_type="group")
+        dm_src = _make_source(chat_id="chan-dm", chat_name="dm-user-1", chat_type="dm")
+        with (
+            patch("hermes_cli.config.load_config", return_value={"memory": {"cross_channel_awareness": True}}),
+            patch("gateway.user_context_tracker.get_user_context_tracker", return_value=tracker),
+        ):
+            runner._cross_channel_sidecar_note(SimpleNamespace(internal=False, text="fact ONE"), voice_src, "sess-voice", "fact ONE")
+            _flush_tracker(tracker)
+            note1 = runner._cross_channel_sidecar_note(SimpleNamespace(internal=False, text="check"), dm_src, "sess-dm", "check")
+            assert note1 is not None and "fact ONE" in note1
+
+            # New activity in the same voice session must make the next switch announce again.
+            runner._cross_channel_sidecar_note(SimpleNamespace(internal=False, text="fact TWO"), voice_src, "sess-voice", "fact TWO")
+            _flush_tracker(tracker)
+            note2 = runner._cross_channel_sidecar_note(SimpleNamespace(internal=False, text="check again"), dm_src, "sess-dm", "check again")
+            assert note2 is not None and "fact TWO" in note2
+    finally:
+        tracker.shutdown()
+
+
+def test_recency_beats_message_count(tmp_path):
+    """hermes-agent#9: most recent eligible session wins over an older chatty one."""
+    tracker = UserContextTracker(
+        db_path=tmp_path / "tracker.db",
+        config={"injection_mode": "on-switch", "window_minutes": 30, "budget_minutes": 0},
+    )
+    try:
+        now = time.time()
+        tracker._conn.execute(
+            """INSERT INTO user_activity
+               (user_id, session_key, platform, guild_id, channel_name,
+                chat_type, sensitivity, last_active, message_count, recency_hint)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("user-1", "sess-old", "discord", "guild-1", "old-chat", "group", "public", now - 20 * 60, 5, "stale topic"),
+        )
+        tracker._conn.execute(
+            """INSERT INTO user_activity
+               (user_id, session_key, platform, guild_id, channel_name,
+                chat_type, sensitivity, last_active, message_count, recency_hint)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("user-1", "sess-voice", "discord", "guild-1", "voice-lounge", "group", "public", now - 60, 1, "recent voice note"),
+        )
+        tracker._conn.commit()
+
+        evt = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt is not None
+        assert evt.previous_session_key == "sess-voice"
+        assert "recent voice note" in evt.previous_hint
+    finally:
+        tracker.shutdown()
+
+
+def test_shared_thread_mark_announced_is_per_user(tmp_path):
+    """hermes-agent#9: user A's switch from a shared thread must not consume user B's switch."""
+    tracker = UserContextTracker(
+        db_path=tmp_path / "tracker.db",
+        config={"injection_mode": "on-switch", "window_minutes": 30, "budget_minutes": 0},
+    )
+    try:
+        now = time.time()
+        for uid, hint in (("user-A", "A note"), ("user-B", "B note")):
+            tracker._conn.execute(
+                """INSERT INTO user_activity
+                   (user_id, session_key, platform, guild_id, channel_name,
+                    chat_type, sensitivity, last_active, message_count, recency_hint)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (uid, "sess-thread", "discord", "guild-1", "shared-thread", "group", "public", now - 30, 1, hint),
+            )
+        tracker._conn.commit()
+
+        evt_a = tracker.detect_switch(
+            user_id="user-A", session_key="sess-dm-a", platform="discord",
+            guild_id="guild-1", chat_type="dm", sensitivity="restricted",
+        )
+        evt_b = tracker.detect_switch(
+            user_id="user-B", session_key="sess-dm-b", platform="discord",
+            guild_id="guild-1", chat_type="dm", sensitivity="restricted",
+        )
+        assert evt_a is not None and evt_a.previous_hint == "A note"
+        assert evt_b is not None and evt_b.previous_hint == "B note"
+    finally:
+        tracker.shutdown()
+
+
+def test_get_user_context_tracker_is_scoped_by_hermes_home(tmp_path):
+    """hermes-agent#9: multiplexed profiles must not share a single tracker DB."""
+    import gateway.user_context_tracker as uct
+
+    home_a = tmp_path / "home-a"
+    home_b = tmp_path / "home-b"
+    home_a.mkdir()
+    home_b.mkdir()
+    saved = dict(uct._trackers)
+    uct._trackers.clear()
+    try:
+        with (
+            patch("hermes_cli.config.load_config", return_value={"memory": {"cross_channel_awareness": True}}),
+            patch("hermes_constants.get_hermes_home", return_value=home_a),
+        ):
+            t_a = uct.get_user_context_tracker()
+        with (
+            patch("hermes_cli.config.load_config", return_value={"memory": {"cross_channel_awareness": True}}),
+            patch("hermes_constants.get_hermes_home", return_value=home_b),
+        ):
+            t_b = uct.get_user_context_tracker()
+
+        assert t_a is not None and t_b is not None
+        assert t_a is not t_b
+        assert t_a._db_path != t_b._db_path
+        assert t_a._db_path.parent == home_a.resolve()
+        assert t_b._db_path.parent == home_b.resolve()
+    finally:
+        for t in uct._trackers.values():
+            t.shutdown()
+        uct._trackers.clear()
+        uct._trackers.update(saved)
+
+
+def test_hmwa_prepare_turn_stages_cross_channel_sidecar_note():
+    """hermes-agent#9: exercise _hmwa_prepare_turn directly so dead call sites fail."""
+    import asyncio
+
+    staged: dict[str, list[str]] = {}
+
+    class _PrepareRunner(GatewayTurnPrepareMixin):
+        config = SimpleNamespace()
+        async_session_store = SimpleNamespace()
+
+        async def _hmwa_open_session(self, *a, **kw):
+            return False, False
+
+        def _set_session_env(self, context):
+            return ()
+
+        def _pinned_session_context_prompt(self, *a, **kw):
+            return "ctx"
+
+        async def _hmwa_acquire_turn_lease(self, *a, **kw):
+            return None
+
+        async def _mark_durable_active_turn(self, *a, **kw):
+            return True
+
+        async def _hmwa_run_session_hygiene(self, event, source, session_entry, session_key, history, _quick_key, run_generation):
+            return history
+
+        async def _hmwa_first_contact_notes(self, *a, **kw):
+            return None
+
+        def _voice_channel_sidecar_note(self, *a, **kw):
+            return None
+
+        async def _prepare_profile_scoped_inbound_message_text(self, **kw):
+            return "hello"
+
+        def _hmwa_apply_message_timestamp(self, event, message_text):
+            return message_text, message_text, None
+
+        def _cross_channel_sidecar_note(self, event, source, session_key, message_text):
+            return "[Cross-channel context: voice-lounge (discord, 1m ago: blue pelican)]"
+
+        def _set_pending_turn_sidecar_notes(self, session_key, notes):
+            staged[session_key] = list(notes)
+
+        def _bind_adapter_run_generation(self, *a, **kw):
+            return None
+
+        def _delivery_adapter_for(self, source):
+            return None
+
+    async def _load_transcript(sid):
+        return []
+
+    runner = _PrepareRunner()
+    runner.async_session_store.load_transcript = _load_transcript
+    source = _make_source(chat_id="chan-dm", chat_name="dm-user-1", chat_type="dm")
+    event = SimpleNamespace(internal=False, text="hello", message_id="msg-1")
+    entry = SimpleNamespace(session_id="sid-1", session_key="sess-dm", yolo=None)
+
+    with (
+        patch("gateway.run._load_gateway_config", return_value={}),
+        patch("approval.yolo.restore_gateway_yolo"),
+        patch("gateway.run_turn_prepare.build_session_context", return_value=SimpleNamespace()),
+        patch("gateway.response_filters.display_kind_for_event", return_value=None),
+    ):
+        result, _ = asyncio.run(
+            runner._hmwa_prepare_turn(event, source, entry, "sess-dm", "qk-1", 1)
+        )
+
+    assert result is not None
+    assert staged.get("sess-dm") == [
+        "[Cross-channel context: voice-lounge (discord, 1m ago: blue pelican)]"
+    ]

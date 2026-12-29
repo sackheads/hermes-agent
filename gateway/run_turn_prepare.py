@@ -843,6 +843,10 @@ class GatewayTurnPrepareMixin:
         Returns a formatted sidecar note only when ``injection_mode == "on-switch"``
         and a switch is detected; returns ``None`` otherwise (including ``shadow``
         mode, ``off`` mode, internal turns, and local sessions).
+
+        Note: ``chat_type == "group"`` does not distinguish private from public
+        channels, so only DM-origin rows are marked ``restricted`` (preventing
+        DM -> group leaks; private-channel -> public-channel is a known limit).
         """
         if getattr(event, "internal", False) or source.platform == Platform.LOCAL:
             return None
