@@ -222,7 +222,7 @@ class UserContextTracker:
 
             rows = self._conn.execute(
                 """SELECT session_key, platform, guild_id, channel_name,
-                          chat_type, last_active, message_count,
+                          chat_type, sensitivity, last_active, message_count,
                           recency_hint, content_gist,
                           announced_switch_from, announced_at
                    FROM user_activity
@@ -256,8 +256,6 @@ class UserContextTracker:
                 continue
 
             # Venue: skip if origin venue differs (in venue-aware mode)
-            # Sensitivity: only inject if dest audience is ⊆ origin audience.
-            # public → restricted (dm) is fine; restricted → public is not.
             if self._venue_aware:
                 if row["platform"] != platform:
                     continue
@@ -265,10 +263,14 @@ class UserContextTracker:
                 if row["chat_type"] != "dm" and chat_type != "dm":
                     if (row["guild_id"] or "") != (guild_id or ""):
                         continue
-                _origin_sens = (row["sensitivity"] or "public").strip().lower()
-                _dest_sens = (sensitivity or "public").strip().lower()
-                if _origin_sens == "restricted" and _dest_sens == "public":
-                    continue
+
+            # Sensitivity: ALWAYS enforce — restricted (DM) content must never
+            # leak into a public/group channel, even when venue_aware is False.
+            # public → restricted (dm) is allowed; restricted → public is not.
+            _origin_sens = (row["sensitivity"] or "public").strip().lower()
+            _dest_sens = (sensitivity or "public").strip().lower()
+            if _origin_sens == "restricted" and _dest_sens == "public":
+                continue
 
             elapsed_min = (now - row["last_active"]) / 60.0
             candidates.append({
@@ -489,6 +491,20 @@ class UserContextTracker:
 
 _tracker: Optional[UserContextTracker] = None
 _tracker_lock = threading.Lock()
+
+
+def format_switch_event(evt: SwitchEvent) -> str:
+    """Render a SwitchEvent as a concise per-turn sidecar note."""
+    stale_tag = ", stale" if evt.is_stale else ""
+    channel = evt.previous_channel or evt.previous_session_key
+    header = (
+        f"Cross-channel context: this user was recently active in {channel} "
+        f"({evt.platform}, {evt.elapsed_minutes}m ago{stale_tag})"
+    )
+    hint = (evt.previous_hint or "").strip()
+    if hint:
+        return f"[{header}: {hint}]"
+    return f"[{header}.]"
 
 
 def get_user_context_tracker() -> Optional[UserContextTracker]:
