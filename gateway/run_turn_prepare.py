@@ -848,7 +848,11 @@ class GatewayTurnPrepareMixin:
         channels, so only DM-origin rows are marked ``restricted`` (preventing
         DM -> group leaks; private-channel -> public-channel is a known limit).
         """
-        if getattr(event, "internal", False) or source.platform == Platform.LOCAL:
+        if (
+            getattr(event, "internal", False)
+            or source.platform == Platform.LOCAL
+            or not source.user_id
+        ):
             return None
         try:
             from gateway.user_context_tracker import format_switch_event, get_user_context_tracker

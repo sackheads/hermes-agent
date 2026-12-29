@@ -21,7 +21,7 @@ class _DummyRunner(GatewayTurnPrepareMixin):
 def _make_source(
     *,
     platform: Platform = Platform.DISCORD,
-    user_id: str = "user-1",
+    user_id: str | None = "user-1",
     chat_id: str = "chan-dm",
     chat_name: str = "dm-user-1",
     chat_type: str = "dm",
@@ -166,6 +166,18 @@ def test_internal_and_local_turns_skipped():
             SimpleNamespace(internal=False, text="hi"),
             _make_source(platform=Platform.LOCAL),
             "sess-2",
+            "hi",
+        ) is None
+        assert runner._cross_channel_sidecar_note(
+            SimpleNamespace(internal=False, text="my door code is 1234"),
+            _make_source(user_id=None, chat_id="group-a", chat_name="group-a", chat_type="group"),
+            "sess-3",
+            "my door code is 1234",
+        ) is None
+        assert runner._cross_channel_sidecar_note(
+            SimpleNamespace(internal=False, text="hi"),
+            _make_source(user_id="", chat_id="group-b", chat_name="group-b", chat_type="group"),
+            "sess-4",
             "hi",
         ) is None
     mock_get.assert_not_called()
