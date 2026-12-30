@@ -130,11 +130,31 @@ def _voice_name_gate_allows(adapter: Any, guild_id: int, transcript: str) -> boo
     self_any, self_voc = _voice_name_token_sets(_voice_bot_display_names(self_member))
     if not self_any and not self_voc:
         return True
-    if _utterance_names_tokens(transcript, anywhere_tokens=self_any, vocative_tokens=self_voc):
+    if _utterance_names_tokens(transcript, anywhere_tokens=self_any, vocative_tokens=set()):
         return True
+    fleet_peers = []
     for peer in peer_bots:
         peer_any, peer_voc = _voice_name_token_sets(_voice_bot_display_names(peer))
-        if _utterance_names_tokens(transcript, anywhere_tokens=peer_any, vocative_tokens=peer_voc):
+        # Only fleet bot names may gate utterances — a third bot like "The DJ"
+        # would otherwise match "the" and suppress both fleet agents (hermes-agent#10).
+        if not peer_any & _VOICE_NAME_VARIANTS.keys():
+            continue
+        fleet_peers.append((peer, peer_any, peer_voc))
+    if not fleet_peers:
+        return True
+    # An unambiguous peer name outranks our own English-word vocative variant
+    # (e.g. "Clomp, clean up that ruin" addresses Clomp only, not Rune).
+    for peer, peer_any, _ in fleet_peers:
+        if _utterance_names_tokens(transcript, anywhere_tokens=peer_any, vocative_tokens=set()):
+            logger.info(
+                "Voice name gate dropping utterance for guild=%s: addressed to peer bot %s",
+                guild_id, getattr(peer, "display_name", None) or getattr(peer, "name", None),
+            )
+            return False
+    if _utterance_names_tokens(transcript, anywhere_tokens=set(), vocative_tokens=self_voc):
+        return True
+    for peer, _, peer_voc in fleet_peers:
+        if _utterance_names_tokens(transcript, anywhere_tokens=set(), vocative_tokens=peer_voc):
             logger.info(
                 "Voice name gate dropping utterance for guild=%s: addressed to peer bot %s",
                 guild_id, getattr(peer, "display_name", None) or getattr(peer, "name", None),

@@ -188,3 +188,25 @@ async def test_handle_voice_channel_input_consult_bypasses_gate():
     )
 
     rune_adapter.handle_message.assert_awaited_once()
+
+
+def test_non_fleet_third_bot_does_not_gate_utterances():
+    """hermes-agent#10: a third bot like 'The DJ' must not suppress 'check the pods'."""
+    clomp, rune, members = _two_bot_room()
+    members.append(_member(3001, "The DJ", bot=True))
+    clomp_adapter, _ = _adapter_for(clomp, members)
+    rune_adapter, _ = _adapter_for(rune, members)
+    assert _voice_name_gate_allows(clomp_adapter, 111, "check the pods") is True
+    assert _voice_name_gate_allows(rune_adapter, 111, "check the pods") is True
+    # Fleet peer gating still works with the third bot present.
+    assert _voice_name_gate_allows(clomp_adapter, 111, "Clomp, check the pods") is True
+    assert _voice_name_gate_allows(rune_adapter, 111, "Clomp, check the pods") is False
+
+
+def test_exact_peer_name_outranks_own_vocative_variant():
+    """hermes-agent#10: 'Clomp, clean up that ruin' addresses Clomp only, not Rune."""
+    clomp, rune, members = _two_bot_room()
+    clomp_adapter, _ = _adapter_for(clomp, members)
+    rune_adapter, _ = _adapter_for(rune, members)
+    assert _voice_name_gate_allows(clomp_adapter, 111, "Clomp, clean up that ruin") is True
+    assert _voice_name_gate_allows(rune_adapter, 111, "Clomp, clean up that ruin") is False
