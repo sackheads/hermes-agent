@@ -59,9 +59,46 @@ CREATE TABLE IF NOT EXISTS switch_announcements (
 
 _DEFAULT_WINDOW_MINUTES = 30
 _DEFAULT_STALE_THRESHOLD_HOURS = 2
-_DEFAULT_BUDGET_MINUTES = 5
 _DEFAULT_RECENCY_HINT_LENGTH = 200
 _DEFAULT_READ_TIMEOUT = 0.05  # 50ms hard limit for reads
+
+
+def _parse_num(config: dict[str, Any], key: str, default: int | float, cast: type) -> int | float:
+    raw = config.get(key, default)
+    if not raw:
+        return default
+    if isinstance(raw, bool):
+        logger.warning(
+            "CROSS-CHANNEL: invalid %s=%r; falling back to default %s",
+            key, raw, default,
+        )
+        return default
+    try:
+        value = cast(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "CROSS-CHANNEL: invalid %s=%r; falling back to default %s",
+            key, raw, default,
+        )
+        return default
+    if value <= 0:
+        logger.warning(
+            "CROSS-CHANNEL: invalid %s=%r; falling back to default %s",
+            key, raw, default,
+        )
+        return default
+    return value
+
+
+def _parse_bool(config: dict[str, Any], key: str, default: bool) -> bool:
+    raw = config.get(key, default)
+    if isinstance(raw, bool):
+        return raw
+    logger.warning(
+        "CROSS-CHANNEL: invalid %s=%r (expected bool); falling back to default %s",
+        key, raw, default,
+    )
+    return default
 
 # ---------------------------------------------------------------------------
 # Data classes
@@ -112,6 +149,27 @@ class UserContextTracker:
     def __init__(self, db_path: str | Path | None = None,
                  config: dict[str, Any] | None = None) -> None:
         self._config = config or {}
+
+        # Parse config before opening SQLite or starting the writer thread so a
+        # malformed value can never leak resources or leave the feature disabled
+        # (romar#714). budget_minutes is intentionally ignored (no-op, romar#713).
+        self._window_sec = (
+            int(_parse_num(self._config, "window_minutes", _DEFAULT_WINDOW_MINUTES, int)) * 60
+        )
+        self._stale_sec = (
+            int(_parse_num(self._config, "stale_threshold_hours", _DEFAULT_STALE_THRESHOLD_HOURS, int)) * 3600
+        )
+        self._hint_len = int(_parse_num(
+            self._config, "recency_hint_length", _DEFAULT_RECENCY_HINT_LENGTH, int
+        ))
+        self._venue_aware = _parse_bool(self._config, "venue_aware", True)
+        self._injection_mode = str(
+            self._config.get("injection_mode", "shadow")
+        )
+        self._read_timeout = float(_parse_num(
+            self._config, "read_timeout_sec", _DEFAULT_READ_TIMEOUT, float
+        ))
+
         self._db_path = self._resolve_db_path(db_path)
 
         # SQLite connection — single writer, many readers
@@ -135,31 +193,6 @@ class UserContextTracker:
             target=self._writer_loop, daemon=True, name="uctx-writer",
         )
         self._writer_thread.start()
-
-        # Config
-        self._window_sec = (
-            int(self._config.get("window_minutes", _DEFAULT_WINDOW_MINUTES) or _DEFAULT_WINDOW_MINUTES)
-        ) * 60
-        self._stale_sec = (
-            int(self._config.get("stale_threshold_hours", _DEFAULT_STALE_THRESHOLD_HOURS) or _DEFAULT_STALE_THRESHOLD_HOURS)
-        ) * 3600
-        # Deprecated / no-op on detect_switch(): kept for backwards compatibility
-        # with existing config.yaml files. Per-(user_id, origin, dest) suppression
-        # in switch_announcements strictly subsumes a time-based budget (romar#709,
-        # romar#713).
-        self._budget_sec = (
-            int(self._config.get("budget_minutes", _DEFAULT_BUDGET_MINUTES) or _DEFAULT_BUDGET_MINUTES)
-        ) * 60
-        self._hint_len = int(
-            self._config.get("recency_hint_length", _DEFAULT_RECENCY_HINT_LENGTH) or _DEFAULT_RECENCY_HINT_LENGTH
-        )
-        self._venue_aware = bool(self._config.get("venue_aware", True))
-        self._injection_mode = str(
-            self._config.get("injection_mode", "shadow")
-        )
-        self._read_timeout = float(
-            self._config.get("read_timeout_sec", _DEFAULT_READ_TIMEOUT) or _DEFAULT_READ_TIMEOUT
-        )
 
     # ------------------------------------------------------------------
     # Public API
@@ -591,8 +624,8 @@ def get_user_context_tracker() -> Optional[UserContextTracker]:
             _trackers[profile_key] = tracker
             logger.info(
                 "CROSS-CHANNEL: tracker initialized (mode=%s, window=%dm, home=%s)",
-                cc_config.get("injection_mode", "shadow"),
-                cc_config.get("window_minutes", 30),
+                tracker._injection_mode,
+                tracker._window_sec // 60,
                 profile_key,
             )
             return tracker

@@ -701,3 +701,59 @@ def test_ttl_sweep_prunes_old_switch_announcements(tmp_path):
         assert [r["origin_session_key"] for r in rows] == ["sess-fresh"]
     finally:
         tracker.shutdown()
+
+
+def test_malformed_cross_channel_config_falls_back_without_leaking_threads(tmp_path, caplog):
+    """romar#714: malformed cross_channel config values fall back to defaults."""
+    import logging
+    import threading
+    import gateway.user_context_tracker as uct
+
+    home = tmp_path / "home-bad-cfg"
+    home.mkdir()
+    saved = dict(uct._trackers)
+    uct._trackers.clear()
+    before = sum(1 for t in threading.enumerate() if t.name == "uctx-writer")
+    try:
+        bad_cfg = {
+            "memory": {
+                "cross_channel_awareness": True,
+                "cross_channel": {
+                    "budget_minutes": "5m",
+                    "window_minutes": "10m",
+                    "stale_threshold_hours": True,
+                    "recency_hint_length": -5,
+                    "read_timeout_sec": "fast",
+                    "venue_aware": "false",
+                },
+            }
+        }
+        with (
+            caplog.at_level(logging.WARNING, logger="gateway.user_context_tracker"),
+            patch("hermes_cli.config.load_config", return_value=bad_cfg),
+            patch("hermes_constants.get_hermes_home", return_value=home),
+        ):
+            results = [uct.get_user_context_tracker() for _ in range(5)]
+
+        assert all(t is not None for t in results)
+        assert len({id(t) for t in results}) == 1
+        tracker = results[0]
+        assert tracker is not None
+        assert not hasattr(tracker, "_budget_sec")
+        assert tracker._window_sec == 30 * 60
+        assert tracker._stale_sec == 2 * 3600
+        assert tracker._hint_len == 200
+        assert tracker._read_timeout == 0.05
+        assert tracker._venue_aware is True
+
+        after = sum(1 for t in threading.enumerate() if t.name == "uctx-writer")
+        assert after - before == 1
+
+        warn_text = "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        for key in ("window_minutes", "stale_threshold_hours", "recency_hint_length", "read_timeout_sec", "venue_aware"):
+            assert key in warn_text
+    finally:
+        for t in uct._trackers.values():
+            t.shutdown()
+        uct._trackers.clear()
+        uct._trackers.update(saved)
