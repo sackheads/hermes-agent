@@ -244,17 +244,12 @@ class UserContextTracker:
             logger.info("CROSS-CHANNEL: detect_switch query failed: %s", e)
             return None
 
-        # Filter candidates
+        # Filter candidates — rows are ordered by last_active DESC.
+        # Check venue/sensitivity eligibility first; once we find the most
+        # recent eligible row, never fall through to an older session when
+        # dedup or budget suppresses it (romar#707).
         candidates: list[dict] = []
         for row in rows:
-            # Dedup: skip if this gap was already announced
-            if row["announced_switch_from"] == session_key:
-                continue
-
-            # Budget: skip if announced too recently
-            if row["announced_at"] > now - self._budget_sec:
-                continue
-
             # Venue: skip if origin venue differs (in venue-aware mode)
             if self._venue_aware:
                 if row["platform"] != platform:
@@ -274,10 +269,19 @@ class UserContextTracker:
             if _origin_sens == "restricted" and _dest_sens == "public":
                 continue
 
+            # Dedup: if the most recent eligible row was already announced to
+            # this session, there is no new switch — do not fall through.
+            if row["announced_switch_from"] == session_key:
+                return None
+
+            # Budget: if the most recent eligible row was announced too
+            # recently, suppress without falling through to an older session.
+            if row["announced_at"] > now - self._budget_sec:
+                return None
+
             elapsed_min = (now - row["last_active"]) / 60.0
-            # Rows are ordered by last_active DESC, so the first eligible row
-            # is the most recent one — recency beats message depth so "that
-            # voice thing" resolves to the session the user just left (#9).
+            # Recency beats message depth so "that voice thing" resolves to
+            # the session the user just left (#9).
             candidates.append({
                 "row": row,
                 "elapsed_minutes": elapsed_min,
