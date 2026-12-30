@@ -508,3 +508,122 @@ def test_budget_suppression_does_not_fall_through_to_older_session(tmp_path):
         assert evt is None
     finally:
         tracker.shutdown()
+
+
+def test_two_destinations_do_not_reannounce_first_after_budget_expires(tmp_path):
+    """romar#708: telling dm2 about voice must not erase the record that dm1 was told."""
+    tracker = UserContextTracker(
+        db_path=tmp_path / "tracker.db",
+        config={"injection_mode": "on-switch", "window_minutes": 30, "budget_minutes": 5},
+    )
+    try:
+        tracker.record_message(
+            user_id="user-1",
+            session_key="sess-voice",
+            platform="discord",
+            guild_id="guild-1",
+            channel_name="voice",
+            chat_type="group",
+            sensitivity="public",
+            message_text="voice topic one",
+        )
+        _flush_tracker(tracker)
+
+        evt1 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm1",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt1 is not None and evt1.previous_session_key == "sess-voice"
+
+        # Simulate budget expiring (age announced_at by 400s).
+        tracker._conn.execute("UPDATE user_activity SET announced_at = announced_at - 400")
+        tracker._conn.execute("UPDATE switch_announcements SET announced_at = announced_at - 400")
+        tracker._conn.commit()
+
+        evt2 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm2",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt2 is not None and evt2.previous_session_key == "sess-voice"
+
+        # Simulate budget expiring again.
+        tracker._conn.execute("UPDATE user_activity SET announced_at = announced_at - 400")
+        tracker._conn.execute("UPDATE switch_announcements SET announced_at = announced_at - 400")
+        tracker._conn.commit()
+
+        # dm1 must NOT be told about the same unchanged voice session again.
+        evt3 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm1",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt3 is None
+
+        # New activity in voice clears per-destination announcements, so dm1 hears it again.
+        tracker.record_message(
+            user_id="user-1",
+            session_key="sess-voice",
+            platform="discord",
+            guild_id="guild-1",
+            channel_name="voice",
+            chat_type="group",
+            sensitivity="public",
+            message_text="voice topic two",
+        )
+        _flush_tracker(tracker)
+
+        evt4 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm1",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt4 is not None and evt4.previous_session_key == "sess-voice"
+        assert "voice topic two" in evt4.previous_hint
+    finally:
+        tracker.shutdown()
+
+
+def test_ttl_sweep_prunes_old_switch_announcements(tmp_path):
+    """romar#708: ttl_sweep removes stale rows from switch_announcements."""
+    tracker = UserContextTracker(
+        db_path=tmp_path / "tracker.db",
+        config={"injection_mode": "on-switch", "window_minutes": 30, "stale_threshold_hours": 1},
+    )
+    try:
+        now = time.time()
+        tracker._conn.execute(
+            """INSERT INTO switch_announcements
+               (user_id, origin_session_key, dest_session_key, announced_at)
+               VALUES (?, ?, ?, ?)""",
+            ("user-1", "sess-old", "sess-dm1", now - 4 * 3600),
+        )
+        tracker._conn.execute(
+            """INSERT INTO switch_announcements
+               (user_id, origin_session_key, dest_session_key, announced_at)
+               VALUES (?, ?, ?, ?)""",
+            ("user-1", "sess-fresh", "sess-dm1", now - 60),
+        )
+        tracker._conn.commit()
+
+        tracker.ttl_sweep()
+
+        rows = tracker._conn.execute(
+            "SELECT origin_session_key FROM switch_announcements"
+        ).fetchall()
+        assert [r["origin_session_key"] for r in rows] == ["sess-fresh"]
+    finally:
+        tracker.shutdown()

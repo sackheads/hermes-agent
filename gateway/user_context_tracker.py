@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS user_activity (
 );
 CREATE INDEX IF NOT EXISTS idx_user_activity_recency
     ON user_activity(last_active DESC);
+CREATE TABLE IF NOT EXISTS switch_announcements (
+    user_id            TEXT NOT NULL,
+    origin_session_key TEXT NOT NULL,
+    dest_session_key   TEXT NOT NULL,
+    announced_at       REAL NOT NULL,
+    PRIMARY KEY (user_id, origin_session_key, dest_session_key)
+);
 """
 
 # ---------------------------------------------------------------------------
@@ -270,8 +277,12 @@ class UserContextTracker:
                 continue
 
             # Dedup: if the most recent eligible row was already announced to
-            # this session, there is no new switch — do not fall through.
+            # this session (either in the legacy column or the per-(origin,
+            # destination) table), there is no new switch — do not fall through
+            # (romar#707, romar#708).
             if row["announced_switch_from"] == session_key:
+                return None
+            if self._was_announced(user_id, row["session_key"], session_key):
                 return None
 
             # Budget: if the most recent eligible row was announced too
@@ -341,6 +352,10 @@ class UserContextTracker:
                 "DELETE FROM user_activity WHERE last_active < ?",
                 (cutoff,),
             )
+            self._conn.execute(
+                "DELETE FROM switch_announcements WHERE announced_at < ?",
+                (cutoff,),
+            )
             self._conn.commit()
         except Exception:
             pass
@@ -358,16 +373,38 @@ class UserContextTracker:
     # Internal
     # ------------------------------------------------------------------
 
+    def _was_announced(
+        self,
+        user_id: str,
+        origin_session_key: str,
+        dest_session_key: str,
+    ) -> bool:
+        """Return True if origin was already announced to dest for this user."""
+        row = self._conn.execute(
+            """SELECT 1 FROM switch_announcements
+               WHERE user_id = ? AND origin_session_key = ? AND dest_session_key = ?
+               LIMIT 1""",
+            (user_id, origin_session_key, dest_session_key),
+        ).fetchone()
+        return row is not None
+
     def _mark_announced(self, user_id: str, current_session_key: str,
                         previous_session_key: str) -> None:
         """Mark a switch as announced (synchronous — tiny write, called rarely)."""
+        now = time.time()
         try:
             self._conn.execute(
                 """UPDATE user_activity SET
                        announced_switch_from = ?,
                        announced_at = ?
                    WHERE user_id = ? AND session_key = ?""",
-                (current_session_key, time.time(), user_id, previous_session_key),
+                (current_session_key, now, user_id, previous_session_key),
+            )
+            self._conn.execute(
+                """INSERT OR REPLACE INTO switch_announcements
+                       (user_id, origin_session_key, dest_session_key, announced_at)
+                   VALUES (?, ?, ?, ?)""",
+                (user_id, previous_session_key, current_session_key, now),
             )
             self._conn.commit()
         except Exception:
@@ -464,6 +501,11 @@ class UserContextTracker:
                                 job.data["timestamp"],
                                 job.data["recency_hint"],
                             ),
+                        )
+                        self._conn.execute(
+                            """DELETE FROM switch_announcements
+                               WHERE user_id = ? AND origin_session_key = ?""",
+                            (job.data["user_id"], sk),
                         )
                     elif job.job_type == "capture_gist":
                         self._conn.execute(
