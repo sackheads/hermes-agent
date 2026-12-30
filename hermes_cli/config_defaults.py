@@ -1274,6 +1274,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "window_minutes": 30,
             "stale_threshold_hours": 2,
             "injection_mode": "shadow",   # shadow | on-switch | off
+            # Deprecated / no-op: detect_switch() suppresses per
+            # (user_id, origin, dest) via switch_announcements until new
+            # activity in origin clears it (romar#709, romar#713).
             "budget_minutes": 5,
             "venue_aware": True,
             "recency_hint_length": 200,
