@@ -408,3 +408,103 @@ def test_hmwa_prepare_turn_stages_cross_channel_sidecar_note():
     assert staged.get("sess-dm") == [
         "[Cross-channel context: voice-lounge (discord, 1m ago: blue pelican)]"
     ]
+
+
+def test_second_turn_does_not_fall_through_to_older_session(tmp_path):
+    """romar#707: once the most recent eligible row is announced, later turns return None."""
+    tracker = UserContextTracker(
+        db_path=tmp_path / "tracker.db",
+        config={"injection_mode": "on-switch", "window_minutes": 30, "budget_minutes": 5},
+    )
+    try:
+        now = time.time()
+        tracker._conn.execute(
+            """INSERT INTO user_activity
+               (user_id, session_key, platform, guild_id, channel_name,
+                chat_type, sensitivity, last_active, message_count, recency_hint)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("user-1", "sess-older", "discord", "guild-1", "older", "group", "public", now - 120, 1, "OLD topic"),
+        )
+        tracker._conn.execute(
+            """INSERT INTO user_activity
+               (user_id, session_key, platform, guild_id, channel_name,
+                chat_type, sensitivity, last_active, message_count, recency_hint)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("user-1", "sess-voice", "discord", "guild-1", "voice", "group", "public", now - 30, 1, "voice thing"),
+        )
+        tracker._conn.commit()
+
+        evt1 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt1 is not None
+        assert evt1.previous_session_key == "sess-voice"
+        assert "voice thing" in evt1.previous_hint
+
+        # Subsequent turns in the same DM session without a switch must not fall
+        # through to the older session.
+        evt2 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt2 is None
+
+        evt3 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt3 is None
+    finally:
+        tracker.shutdown()
+
+
+def test_budget_suppression_does_not_fall_through_to_older_session(tmp_path):
+    """romar#707: budget suppression on the most recent eligible row must also return None."""
+    tracker = UserContextTracker(
+        db_path=tmp_path / "tracker.db",
+        config={"injection_mode": "on-switch", "window_minutes": 30, "budget_minutes": 5},
+    )
+    try:
+        now = time.time()
+        tracker._conn.execute(
+            """INSERT INTO user_activity
+               (user_id, session_key, platform, guild_id, channel_name,
+                chat_type, sensitivity, last_active, message_count, recency_hint)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("user-1", "sess-older", "discord", "guild-1", "older", "group", "public", now - 120, 1, "OLD topic"),
+        )
+        tracker._conn.execute(
+            """INSERT INTO user_activity
+               (user_id, session_key, platform, guild_id, channel_name,
+                chat_type, sensitivity, last_active, message_count, recency_hint,
+                announced_switch_from, announced_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("user-1", "sess-voice", "discord", "guild-1", "voice", "group", "public", now - 30, 1, "voice thing",
+             "sess-other-dm", now - 10),
+        )
+        tracker._conn.commit()
+
+        evt = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt is None
+    finally:
+        tracker.shutdown()
