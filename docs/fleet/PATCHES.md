@@ -13,7 +13,7 @@ extraction of the *original* deployed state (Sept-10 base) lives on the
 
 | # | Patch | Files | Why it's not upstream |
 |---|-------|-------|----------------------|
-| 1 | **cross-channel awareness** | `gateway/user_context_tracker.py`, `gateway/session.py`, `hermes_cli/commands.py`, `hermes_cli/config_defaults.py` | Detects session switches and injects cross-channel context gists. Upstream has no `user_context_tracker` module. |
+| 1 | **cross-channel awareness** | `gateway/user_context_tracker.py`, `gateway/run_turn_prepare.py`, `hermes_cli/commands.py`, `hermes_cli/config_defaults.py` | Detects session switches, records per-turn user activity, and injects cross-channel context notes as per-turn user-message sidecars (leaving the system prompt cached). Upstream has no `user_context_tracker` module. |
 | 2 | **vibecop Guardian mode** | `tools/vibecop_guardian.py`, `hermes_cli/vibecop_cmd.py`, `hermes_cli/subcommands/vibecop.py`, `hermes_cli/main.py`, `hermes_cli/config_defaults.py`, `tools/approval_smart.py` | scromp's **vibecop Guardian mode** (project-aware smart approvals), ported to Python. Upstream has its *own* guardian concept (`tools/approval_smart.py`, `hermes_cli/subcommands/approvals.py`) — a different design, not a replacement. Ours lives in a standalone module (`vibecop_guardian.py`) so it never entangles with upstream's rewrite, exposes `hermes vibecop {status,init,refine}`, and reads `approvals.vibecop.*`. |
 | 3 | **relax reboot blocklist** | `tools/approval_detection.py` | Comments out the hardline `shutdown`/`reboot`/`halt`/`poweroff` patterns so Rune can legitimately reboot hosts. |
 | 4 | **cross-platform delivery router** | `gateway/platforms/base.py` | `set_session_store()` / `set_delivery_router()` on the base adapter, so the nats-inbox plugin can check active sessions and route outbound messages cross-platform. |
@@ -35,7 +35,7 @@ extraction of the *original* deployed state (Sept-10 base) lives on the
 `grep -rn "=== .* START" --include="*.py" gateway/ hermes_cli/ tools/ plugins/` lists every
 marked site. The sentinel is part of the patch, not decoration.
 
-- **cross-channel awareness** — `# === CROSS-CHANNEL START/END ===` in `session.py`,
+- **cross-channel awareness** — `# === CROSS-CHANNEL START/END ===` in `run_turn_prepare.py`,
   `commands.py`, and the `cross_channel` config block.
 - **vibecop Guardian mode** — `# === VIBECOP START/END ===` at the two hooks in
   `tools/approval_smart.py` (`_smart_approve` prompt selection, `_smart_verdict`
