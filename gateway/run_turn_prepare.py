@@ -836,6 +836,72 @@ class GatewayTurnPrepareMixin:
                 source, t("gateway.notify.no_home_channel", platform=platform_name.title(), sethome_cmd=sethome_cmd),
             )
 
+    # === CROSS-CHANNEL START ===
+    def _cross_channel_sidecar_note(self, event, source, session_key: str, message_text: Any) -> Optional[str]:
+        """Detect cross-channel switches and record activity for this turn.
+
+        Returns a formatted sidecar note only when ``injection_mode == "on-switch"``
+        and a switch is detected; returns ``None`` otherwise (including ``shadow``
+        mode, ``off`` mode, internal turns, and local sessions).
+
+        Note: ``chat_type == "group"`` does not distinguish private from public
+        channels, so only DM-origin rows are marked ``restricted`` (preventing
+        DM -> group leaks; private-channel -> public-channel is a known limit).
+        """
+        if (
+            getattr(event, "internal", False)
+            or source.platform == Platform.LOCAL
+            or not source.user_id
+        ):
+            return None
+        try:
+            from gateway.user_context_tracker import format_switch_event, get_user_context_tracker
+            from hermes_cli.config import cfg_get, load_config
+
+            if not cfg_get(load_config(), "memory", "cross_channel_awareness"):
+                return None
+            tracker = get_user_context_tracker()
+            if not tracker:
+                return None
+
+            chat_type = source.chat_type or ""
+            sensitivity = "restricted" if chat_type == "dm" else "public"
+            user_id = source.user_id or ""
+            platform = source.platform.value
+            guild_id = source.guild_id or ""
+            channel_name = source.chat_name or source.chat_id or ""
+            mode = (tracker._injection_mode or "shadow").strip().lower()
+
+            evt = None
+            if mode in ("on-switch", "shadow"):
+                evt = tracker.detect_switch(
+                    user_id=user_id,
+                    session_key=session_key,
+                    platform=platform,
+                    guild_id=guild_id,
+                    chat_type=chat_type,
+                    sensitivity=sensitivity,
+                )
+
+            raw_text = getattr(event, "text", None) or (message_text if isinstance(message_text, str) else "")
+            tracker.record_message(
+                user_id=user_id,
+                session_key=session_key,
+                platform=platform,
+                guild_id=guild_id,
+                channel_name=channel_name,
+                chat_type=chat_type,
+                sensitivity=sensitivity,
+                message_text=raw_text,
+            )
+
+            if evt is not None and mode == "on-switch":
+                return format_switch_event(evt)
+        except Exception:
+            return None
+        return None
+    # === CROSS-CHANNEL END ===
+
     def _hmwa_apply_message_timestamp(self, event, message_text):
         """Capture the platform event time as message metadata and keep the persisted transcript
         clean — strip any leading timestamp prefix and the Discord triggering-message note (a
@@ -975,6 +1041,12 @@ class GatewayTurnPrepareMixin:
         message_text, persist_user_message, persist_user_timestamp = (
             self._hmwa_apply_message_timestamp(event, message_text)
         )
+
+        # === CROSS-CHANNEL START ===
+        _cc_note = self._cross_channel_sidecar_note(event, source, session_key, message_text)
+        if _cc_note:
+            turn_sidecar_notes.append(_cc_note)
+        # === CROSS-CHANNEL END ===
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

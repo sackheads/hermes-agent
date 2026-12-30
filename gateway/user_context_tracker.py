@@ -222,7 +222,7 @@ class UserContextTracker:
 
             rows = self._conn.execute(
                 """SELECT session_key, platform, guild_id, channel_name,
-                          chat_type, last_active, message_count,
+                          chat_type, sensitivity, last_active, message_count,
                           recency_hint, content_gist,
                           announced_switch_from, announced_at
                    FROM user_activity
@@ -256,8 +256,6 @@ class UserContextTracker:
                 continue
 
             # Venue: skip if origin venue differs (in venue-aware mode)
-            # Sensitivity: only inject if dest audience is ⊆ origin audience.
-            # public → restricted (dm) is fine; restricted → public is not.
             if self._venue_aware:
                 if row["platform"] != platform:
                     continue
@@ -265,32 +263,37 @@ class UserContextTracker:
                 if row["chat_type"] != "dm" and chat_type != "dm":
                     if (row["guild_id"] or "") != (guild_id or ""):
                         continue
-                _origin_sens = (row["sensitivity"] or "public").strip().lower()
-                _dest_sens = (sensitivity or "public").strip().lower()
-                if _origin_sens == "restricted" and _dest_sens == "public":
-                    continue
+
+            # Sensitivity: ALWAYS enforce — restricted (DM) content must never
+            # leak into a public/group channel, even when venue_aware is False.
+            # public → restricted (dm) is allowed; restricted → public is not.
+            # Note: chat_type="group" does not distinguish private vs public
+            # channels, so only DM-origin rows are marked restricted.
+            _origin_sens = (row["sensitivity"] or "public").strip().lower()
+            _dest_sens = (sensitivity or "public").strip().lower()
+            if _origin_sens == "restricted" and _dest_sens == "public":
+                continue
 
             elapsed_min = (now - row["last_active"]) / 60.0
+            # Rows are ordered by last_active DESC, so the first eligible row
+            # is the most recent one — recency beats message depth so "that
+            # voice thing" resolves to the session the user just left (#9).
             candidates.append({
                 "row": row,
                 "elapsed_minutes": elapsed_min,
                 "is_stale": elapsed_min > (self._stale_sec / 60.0),
-                # Score: weighted by recency (60%) and activity depth (40%)
-                "score": (
-                    float(row["message_count"] or 0) * 0.4
-                    + (1.0 / max(elapsed_min, 0.5)) * 0.6
-                ),
             })
+            break
 
         if not candidates:
             return None
 
-        # Pick best candidate
-        best = max(candidates, key=lambda c: c["score"])
+        best = candidates[0]
         row = best["row"]
 
-        # Mark as announced (async, best-effort)
-        self._mark_announced(session_key, row["session_key"])
+        # Mark as announced (per user_id + origin session so one user's switch
+        # in a shared thread does not consume another user's switch).
+        self._mark_announced(user_id, session_key, row["session_key"])
         hint = (row["recency_hint"] or row["content_gist"] or "").strip()
 
         evt = SwitchEvent(
@@ -351,7 +354,7 @@ class UserContextTracker:
     # Internal
     # ------------------------------------------------------------------
 
-    def _mark_announced(self, current_session_key: str,
+    def _mark_announced(self, user_id: str, current_session_key: str,
                         previous_session_key: str) -> None:
         """Mark a switch as announced (synchronous — tiny write, called rarely)."""
         try:
@@ -359,8 +362,8 @@ class UserContextTracker:
                 """UPDATE user_activity SET
                        announced_switch_from = ?,
                        announced_at = ?
-                   WHERE session_key = ?""",
-                (current_session_key, time.time(), previous_session_key),
+                   WHERE user_id = ? AND session_key = ?""",
+                (current_session_key, time.time(), user_id, previous_session_key),
             )
             self._conn.commit()
         except Exception:
@@ -443,7 +446,9 @@ class UserContextTracker:
                                ON CONFLICT(user_id, session_key) DO UPDATE SET
                                    last_active = excluded.last_active,
                                    message_count = message_count + 1,
-                                   recency_hint = excluded.recency_hint""",
+                                   recency_hint = excluded.recency_hint,
+                                   announced_switch_from = '',
+                                   announced_at = 0""",
                             (
                                 job.data["user_id"],
                                 sk,
@@ -487,23 +492,43 @@ class UserContextTracker:
 # Singleton accessor
 # ---------------------------------------------------------------------------
 
-_tracker: Optional[UserContextTracker] = None
+_trackers: dict[str, UserContextTracker] = {}
 _tracker_lock = threading.Lock()
 
 
-def get_user_context_tracker() -> Optional[UserContextTracker]:
-    """Return the global UserContextTracker singleton (or None).
+def format_switch_event(evt: SwitchEvent) -> str:
+    """Render a SwitchEvent as a concise per-turn sidecar note."""
+    stale_tag = ", stale" if evt.is_stale else ""
+    channel = evt.previous_channel or evt.previous_session_key
+    header = (
+        f"Cross-channel context: this user was recently active in {channel} "
+        f"({evt.platform}, {evt.elapsed_minutes}m ago{stale_tag})"
+    )
+    hint = (evt.previous_hint or "").strip()
+    if hint:
+        return f"[{header}: {hint}]"
+    return f"[{header}.]"
 
+
+def get_user_context_tracker() -> Optional[UserContextTracker]:
+    """Return the per-profile UserContextTracker singleton (or None).
+
+    Keyed by ``get_hermes_home()`` so multiplexed profiles do not share a
+    single ``session_tracker.db`` or leak DM hints across profiles (#9).
     If ``memory.cross_channel_awareness`` is not enabled in config,
     returns None so callers can short-circuit cleanly.
     """
-    global _tracker
-    if _tracker is not None:
-        return _tracker
+    from hermes_constants import get_hermes_home
+
+    profile_key = str(get_hermes_home().resolve())
+    existing = _trackers.get(profile_key)
+    if existing is not None:
+        return existing
 
     with _tracker_lock:
-        if _tracker is not None:
-            return _tracker
+        existing = _trackers.get(profile_key)
+        if existing is not None:
+            return existing
         try:
             from hermes_cli.config import cfg_get, load_config
             config = load_config()
@@ -511,13 +536,15 @@ def get_user_context_tracker() -> Optional[UserContextTracker]:
                 logger.info("CROSS-CHANNEL: awareness disabled in config")
                 return None
             cc_config = cfg_get(config, "memory", "cross_channel") or {}
-            _tracker = UserContextTracker(config=cc_config)
+            tracker = UserContextTracker(config=cc_config)
+            _trackers[profile_key] = tracker
             logger.info(
-                "CROSS-CHANNEL: tracker initialized (mode=%s, window=%dm)",
+                "CROSS-CHANNEL: tracker initialized (mode=%s, window=%dm, home=%s)",
                 cc_config.get("injection_mode", "shadow"),
                 cc_config.get("window_minutes", 30),
+                profile_key,
             )
-            return _tracker
+            return tracker
         except Exception as e:
             logger.info("CROSS-CHANNEL: failed to init tracker: %s", e)
             return None
