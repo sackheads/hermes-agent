@@ -472,7 +472,7 @@ def test_second_turn_does_not_fall_through_to_older_session(tmp_path):
 
 
 def test_budget_suppression_does_not_fall_through_to_older_session(tmp_path):
-    """romar#707: budget suppression on the most recent eligible row must also return None."""
+    """romar#707/#709: budget is per (origin, destination), never falls through to older."""
     tracker = UserContextTracker(
         db_path=tmp_path / "tracker.db",
         config={"injection_mode": "on-switch", "window_minutes": 30, "budget_minutes": 5},
@@ -497,7 +497,9 @@ def test_budget_suppression_does_not_fall_through_to_older_session(tmp_path):
         )
         tracker._conn.commit()
 
-        evt = tracker.detect_switch(
+        # Announcing sess-voice to sess-other-dm 10s ago must NOT suppress a
+        # real switch into sess-dm (romar#709).
+        evt1 = tracker.detect_switch(
             user_id="user-1",
             session_key="sess-dm",
             platform="discord",
@@ -505,7 +507,79 @@ def test_budget_suppression_does_not_fall_through_to_older_session(tmp_path):
             chat_type="dm",
             sensitivity="restricted",
         )
-        assert evt is None
+        assert evt1 is not None
+        assert evt1.previous_session_key == "sess-voice"
+
+        # Now sess-voice IS announced to sess-dm: a subsequent turn in sess-dm
+        # must return None rather than fall through to sess-older (romar#707).
+        evt2 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt2 is None
+    finally:
+        tracker.shutdown()
+
+
+def test_per_destination_budget_allows_immediate_switch_and_no_delayed_repeat(tmp_path):
+    """romar#709: announcing to dm1 must not suppress dm2 or delay it to a later turn."""
+    tracker = UserContextTracker(
+        db_path=tmp_path / "tracker.db",
+        config={"injection_mode": "on-switch", "window_minutes": 30, "budget_minutes": 5},
+    )
+    try:
+        tracker.record_message(
+            user_id="user-1",
+            session_key="sess-voice",
+            platform="discord",
+            guild_id="guild-1",
+            channel_name="voice",
+            chat_type="group",
+            sensitivity="public",
+            message_text="voice topic",
+        )
+        _flush_tracker(tracker)
+
+        evt_dm1 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm1",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt_dm1 is not None and evt_dm1.previous_session_key == "sess-voice"
+
+        # Immediately inside budget_minutes, a real switch into dm2/thread
+        # must STILL receive the voice note (not None).
+        evt_dm2 = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm2",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt_dm2 is not None and evt_dm2.previous_session_key == "sess-voice"
+
+        # After budget expires, a later turn in dm2 with no switch gets None.
+        tracker._conn.execute("UPDATE user_activity SET announced_at = announced_at - 400")
+        tracker._conn.execute("UPDATE switch_announcements SET announced_at = announced_at - 400")
+        tracker._conn.commit()
+
+        evt_dm2_later = tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm2",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        )
+        assert evt_dm2_later is None
     finally:
         tracker.shutdown()
 
