@@ -143,6 +143,10 @@ class UserContextTracker:
         self._stale_sec = (
             int(self._config.get("stale_threshold_hours", _DEFAULT_STALE_THRESHOLD_HOURS) or _DEFAULT_STALE_THRESHOLD_HOURS)
         ) * 3600
+        # Deprecated / no-op on detect_switch(): kept for backwards compatibility
+        # with existing config.yaml files. Per-(user_id, origin, dest) suppression
+        # in switch_announcements strictly subsumes a time-based budget (romar#709,
+        # romar#713).
         self._budget_sec = (
             int(self._config.get("budget_minutes", _DEFAULT_BUDGET_MINUTES) or _DEFAULT_BUDGET_MINUTES)
         ) * 60
@@ -213,9 +217,8 @@ class UserContextTracker:
 
         Returns None if:
         - No other warm sessions found for this user_id
-        - Switch was already announced (dedup)
         - Origin venue differs (venue-aware mode)
-        - Budget not yet expired
+        - Switch was already announced to this destination (dedup)
 
         Returns a SwitchEvent if a cross-channel gap was detected.
         Hard timeout at ``read_timeout_sec`` — degrades to None on DB
@@ -276,14 +279,14 @@ class UserContextTracker:
             if _origin_sens == "restricted" and _dest_sens == "public":
                 continue
 
-            # Dedup & per-(origin, destination) budget: if the most recent
-            # eligible row was already announced to this session (either in the
-            # legacy column or switch_announcements), there is no new switch —
-            # do not fall through to an older session (romar#707, romar#708).
-            # Check switch_announcements per (user_id, origin, dest) instead of
-            # the shared user_activity.announced_at column so announcing to one
+            # Dedup: if the most recent eligible row was already announced to
+            # this destination (either in the legacy column or
+            # switch_announcements), there is no new switch — do not fall
+            # through to an older session (romar#707, romar#708). Checking
+            # switch_announcements per (user_id, origin, dest) instead of the
+            # shared user_activity.announced_at column ensures announcing to one
             # destination does not suppress a real switch into another
-            # destination within budget_minutes (romar#709).
+            # (romar#709).
             if row["announced_switch_from"] == session_key:
                 return None
             # A row in switch_announcements suppresses this (user, origin, dest)
