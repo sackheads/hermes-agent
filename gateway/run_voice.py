@@ -33,6 +33,136 @@ logger = logging.getLogger("gateway.run")  # log-record parity with the origin m
 _OFF_SET, _ON_SET = "_auto_tts_disabled_chats", "_auto_tts_enabled_chats"
 _VOICE_MODES = {"off", "voice_only", "all"}
 
+# === VOICE NAME GATE START ===
+# Common STT misspellings / phonetic variants for fleet bot names.
+# "unambiguous" variants match anywhere as a whole word; "vocative" variants
+# collide with common English words, so they match only when addressed at the
+# start or end of the utterance (e.g. "Hey ruin, ..." vs "don't ruin the build").
+_VOICE_NAME_VARIANTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "clomp": (("klomp", "klump", "clomb", "plomp", "glomp"), ("clump", "clom")),
+    "rune": (("roon", "ruen", "roone"), ("ruin", "runes")),
+}
+
+
+def _voice_bot_display_names(member: Any) -> list[str]:
+    """Return unique lowercase candidate names for a Discord bot member."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for attr in ("display_name", "name", "global_name"):
+        raw = getattr(member, attr, None)
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip().lower()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            names.append(cleaned)
+            first = cleaned.split()[0]
+            if first and first not in seen:
+                seen.add(first)
+                names.append(first)
+    return names
+
+
+def _utterance_names_tokens(
+    transcript: str,
+    *,
+    anywhere_tokens: set[str],
+    vocative_tokens: set[str],
+) -> bool:
+    """Return True if *transcript* addresses any of the given name tokens."""
+    text = (transcript or "").strip()
+    if not text:
+        return False
+    for tok in anywhere_tokens:
+        if re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", text, re.IGNORECASE):
+            return True
+    if vocative_tokens:
+        alt = "|".join(re.escape(t) for t in sorted(vocative_tokens, key=len, reverse=True))
+        if re.match(
+            rf"^(?:(?:hey|hi|ok|okay|yo|hello|alright)\b[\s,.:;!\-]*)?(?:{alt})\b(?:[\s,.:;!?]|$)",
+            text,
+            re.IGNORECASE,
+        ):
+            return True
+        if re.search(
+            rf"(?:^|[\s,.:;!\-]+)(?:{alt})[\s,.:;!?]*$",
+            text,
+            re.IGNORECASE,
+        ):
+            return True
+    return False
+
+
+def _voice_name_token_sets(names: list[str]) -> tuple[set[str], set[str]]:
+    anywhere: set[str] = set()
+    vocative: set[str] = set()
+    for name in names:
+        anywhere.add(name)
+        for key, (extra_any, extra_voc) in _VOICE_NAME_VARIANTS.items():
+            if name == key:
+                anywhere.update(extra_any)
+                vocative.update(extra_voc)
+    return anywhere, vocative
+
+
+def _voice_name_gate_allows(adapter: Any, guild_id: int, transcript: str) -> bool:
+    """In a multi-bot Discord voice channel, suppress utterances that name another
+    bot exclusively (romar#705). Single-bot channels, utterances naming both bots,
+    and utterances naming neither are allowed unchanged."""
+    voice_clients = getattr(adapter, "_voice_clients", None)
+    vc = voice_clients.get(guild_id) if isinstance(voice_clients, dict) else None
+    channel = getattr(vc, "channel", None)
+    members = getattr(channel, "members", None)
+    if not members:
+        return True
+    client = getattr(adapter, "_client", None)
+    self_user = getattr(vc, "user", None) or (getattr(client, "user", None) if client else None)
+    self_id = getattr(self_user, "id", None)
+    if self_id is None:
+        return True
+    self_member = next((m for m in members if getattr(m, "id", None) == self_id), self_user)
+    peer_bots = [
+        m for m in members
+        if getattr(m, "bot", False) and getattr(m, "id", None) != self_id
+    ]
+    if not peer_bots:
+        return True
+    self_any, self_voc = _voice_name_token_sets(_voice_bot_display_names(self_member))
+    if not self_any and not self_voc:
+        return True
+    if _utterance_names_tokens(transcript, anywhere_tokens=self_any, vocative_tokens=set()):
+        return True
+    fleet_peers = []
+    for peer in peer_bots:
+        peer_any, peer_voc = _voice_name_token_sets(_voice_bot_display_names(peer))
+        # Only fleet bot names may gate utterances — a third bot like "The DJ"
+        # would otherwise match "the" and suppress both fleet agents (hermes-agent#10).
+        if not peer_any & _VOICE_NAME_VARIANTS.keys():
+            continue
+        fleet_peers.append((peer, peer_any, peer_voc))
+    if not fleet_peers:
+        return True
+    # An unambiguous peer name outranks our own English-word vocative variant
+    # (e.g. "Clomp, clean up that ruin" addresses Clomp only, not Rune).
+    for peer, peer_any, _ in fleet_peers:
+        if _utterance_names_tokens(transcript, anywhere_tokens=peer_any, vocative_tokens=set()):
+            logger.info(
+                "Voice name gate dropping utterance for guild=%s: addressed to peer bot %s",
+                guild_id, getattr(peer, "display_name", None) or getattr(peer, "name", None),
+            )
+            return False
+    if _utterance_names_tokens(transcript, anywhere_tokens=set(), vocative_tokens=self_voc):
+        return True
+    for peer, _, peer_voc in fleet_peers:
+        if _utterance_names_tokens(transcript, anywhere_tokens=set(), vocative_tokens=peer_voc):
+            logger.info(
+                "Voice name gate dropping utterance for guild=%s: addressed to peer bot %s",
+                guild_id, getattr(peer, "display_name", None) or getattr(peer, "name", None),
+            )
+            return False
+    return True
+# === VOICE NAME GATE END ===
+
 
 def _is_platform_name(segment: str) -> bool:
     try:
@@ -485,6 +615,10 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             logger.info("Suppressing duplicate voice transcript for guild=%s user=%s (%d chars)",
                         guild_id, user_id, len(transcript))
             return
+        # === VOICE NAME GATE START ===
+        if not consult and not _voice_name_gate_allows(adapter, guild_id, transcript):
+            return
+        # === VOICE NAME GATE END ===
         # Echo the transcript into the text channel (after auth, with mention sanitization).
         if not consult:
             with suppress(Exception):

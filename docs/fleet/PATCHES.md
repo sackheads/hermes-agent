@@ -20,6 +20,7 @@ extraction of the *original* deployed state (Sept-10 base) lives on the
 | 5 | **nats extra** | `pyproject.toml`, `uv.lock`, `docs/fleet/POST_UPGRADE.md` | Declares `nats-py` as a `nats` extra (folded into `all`) so `uv sync` keeps the nats-inbox plugin's dependency. Absent upstream. |
 | 6 | **nats-inbox unattended unknown** | `gateway/session_unattended_unknown.py`, `tests/gateway/test_unknown_automation_settles.py` | Recognizes `nats_inbox` admissions (`native_text_v1.source.platform == 'nats_inbox'`) in `is_unattended()` so lost inter-agent/automation turns settle `interrupted` instead of fencing the FIFO (`romar#528`). |
 | 7 | **email IMAP timeout configurable** | `plugins/platforms/email/adapter.py`, `tests/gateway/test_email_robustness.py`, `tests/gateway/test_email_secret_scope.py` | Makes the IMAP socket read timeout configurable via `EMAIL_IMAP_TIMEOUT` (default `90s`, raised from the hardcoded `30s`; non-positive/invalid values clamp back to `90`) and bounds the synchronous `connect()` probe to the `30s` platform-connect budget so a stalled server can't freeze the event loop. Upstream hardcodes `30`. |
+| 8 | **voice name gate** | `gateway/run_voice.py`, `tests/gateway/test_voice_name_gate.py` | In a multi-bot Discord voice channel, drops transcribed utterances that exclusively address a peer bot before transcript echo or agent turn start (including STT variants for Clomp/Rune), preventing silence-marker fallback speech (`romar#705`). Utterances naming neither bot behave unchanged pending `romar#703`. |
 
 ## Dropped (already upstream — do not re-apply)
 
@@ -45,6 +46,8 @@ marked site. The sentinel is part of the patch, not decoration.
 - **email IMAP timeout configurable** — `# === EMAIL IMAP TIMEOUT START/END ===` in
   `plugins/platforms/email/adapter.py` (module constant, `__init__` config read, `_connect_imap`,
   `_inbox`, `_probe_imap`).
+- **voice name gate** — `# === VOICE NAME GATE START/END ===` in
+  `gateway/run_voice.py` (helper functions and pre-echo / pre-turn check in `_handle_voice_channel_input`).
 - Remaining patches (reboot blocklist, delivery router, nats) are **not yet**
   sentinel-marked — a gap inherited from the original capture commit.
 
