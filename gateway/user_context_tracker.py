@@ -276,18 +276,20 @@ class UserContextTracker:
             if _origin_sens == "restricted" and _dest_sens == "public":
                 continue
 
-            # Dedup: if the most recent eligible row was already announced to
-            # this session (either in the legacy column or the per-(origin,
-            # destination) table), there is no new switch — do not fall through
-            # (romar#707, romar#708).
+            # Dedup & per-(origin, destination) budget: if the most recent
+            # eligible row was already announced to this session (either in the
+            # legacy column or switch_announcements), there is no new switch —
+            # do not fall through to an older session (romar#707, romar#708).
+            # Check switch_announcements per (user_id, origin, dest) instead of
+            # the shared user_activity.announced_at column so announcing to one
+            # destination does not suppress a real switch into another
+            # destination within budget_minutes (romar#709).
             if row["announced_switch_from"] == session_key:
                 return None
-            if self._was_announced(user_id, row["session_key"], session_key):
-                return None
-
-            # Budget: if the most recent eligible row was announced too
-            # recently, suppress without falling through to an older session.
-            if row["announced_at"] > now - self._budget_sec:
+            # A row in switch_announcements suppresses this (user, origin, dest)
+            # pair until new activity in origin clears it — which strictly
+            # subsumes a per-(origin, dest) budget window.
+            if self._announced_at(user_id, row["session_key"], session_key) is not None:
                 return None
 
             elapsed_min = (now - row["last_active"]) / 60.0
@@ -373,20 +375,20 @@ class UserContextTracker:
     # Internal
     # ------------------------------------------------------------------
 
-    def _was_announced(
+    def _announced_at(
         self,
         user_id: str,
         origin_session_key: str,
         dest_session_key: str,
-    ) -> bool:
-        """Return True if origin was already announced to dest for this user."""
+    ) -> Optional[float]:
+        """Return the announcement timestamp for (user, origin, dest), or None."""
         row = self._conn.execute(
-            """SELECT 1 FROM switch_announcements
+            """SELECT announced_at FROM switch_announcements
                WHERE user_id = ? AND origin_session_key = ? AND dest_session_key = ?
                LIMIT 1""",
             (user_id, origin_session_key, dest_session_key),
         ).fetchone()
-        return row is not None
+        return float(row["announced_at"]) if row is not None else None
 
     def _mark_announced(self, user_id: str, current_session_key: str,
                         previous_session_key: str) -> None:
