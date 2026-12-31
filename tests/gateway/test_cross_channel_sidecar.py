@@ -813,3 +813,41 @@ def test_non_finite_cross_channel_config_falls_back_with_warning(tmp_path, caplo
         assert "read_timeout_sec" in warn_text
     finally:
         tracker2.shutdown()
+
+
+@pytest.mark.parametrize(
+    "bad_cfg",
+    [
+        {"stale_threshold_hours": 1e308},
+        {"window_minutes": 10**400},
+        {"stale_threshold_hours": 10**400},
+        {"recency_hint_length": 10**400},
+        {"read_timeout_sec": 1e308},
+    ],
+)
+def test_out_of_range_cross_channel_config_falls_back_with_warning(tmp_path, caplog, bad_cfg):
+    """romar#718: oversized finite numeric config values fall back to defaults."""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="gateway.user_context_tracker"):
+        tracker = UserContextTracker(db_path=tmp_path / "tracker.db", config=bad_cfg)
+    try:
+        assert tracker._window_sec == 30 * 60
+        assert tracker._stale_sec == 2 * 3600
+        assert tracker._hint_len == 200
+        assert tracker._read_timeout == 0.05
+        # Verify detect_switch() and ttl_sweep() run without OverflowError
+        assert tracker.detect_switch(
+            user_id="user-1",
+            session_key="sess-dm",
+            platform="discord",
+            guild_id="guild-1",
+            chat_type="dm",
+            sensitivity="restricted",
+        ) is None
+        tracker.ttl_sweep()
+        warn_text = "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        for key in bad_cfg:
+            assert key in warn_text
+    finally:
+        tracker.shutdown()
