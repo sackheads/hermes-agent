@@ -130,13 +130,22 @@ def test_rune_addressed_only_rune_replies(utterance):
         "Can someone check the build status?",
         "Don't ruin the deploy with a hasty change.",
         "There is a clump of errors in the log.",
-        "Rune and Clomp, both report status.",
     ],
 )
-def test_unaddressed_common_words_and_both_named_allow_both(utterance):
+def test_unaddressed_and_common_words_defer_to_rune(utterance):
+    """romar#716: with both agents present and neither named, only Rune replies."""
     clomp, rune, members = _two_bot_room()
     clomp_adapter, _ = _adapter_for(clomp, members)
     rune_adapter, _ = _adapter_for(rune, members)
+    assert _voice_name_gate_allows(rune_adapter, 111, utterance) is True
+    assert _voice_name_gate_allows(clomp_adapter, 111, utterance) is False
+
+
+def test_both_named_allows_both():
+    clomp, rune, members = _two_bot_room()
+    clomp_adapter, _ = _adapter_for(clomp, members)
+    rune_adapter, _ = _adapter_for(rune, members)
+    utterance = "Rune and Clomp, both report status."
     assert _voice_name_gate_allows(clomp_adapter, 111, utterance) is True
     assert _voice_name_gate_allows(rune_adapter, 111, utterance) is True
 
@@ -146,6 +155,7 @@ def test_single_bot_channel_allows_everything():
     human = _member(2001, "scromp", bot=False)
     adapter, _ = _adapter_for(clomp, [human, clomp])
     assert _voice_name_gate_allows(adapter, 111, "Hey Rune, check the pods") is True
+    assert _voice_name_gate_allows(adapter, 111, "What's the weather like tomorrow?") is True
 
 
 def test_display_name_with_suffix_matches_first_token():
@@ -191,16 +201,39 @@ async def test_handle_voice_channel_input_consult_bypasses_gate():
 
 
 def test_non_fleet_third_bot_does_not_gate_utterances():
-    """hermes-agent#10: a third bot like 'The DJ' must not suppress 'check the pods'."""
+    """hermes-agent#10 + romar#716: 'The DJ' neither gates nor overrides default Rune."""
     clomp, rune, members = _two_bot_room()
     members.append(_member(3001, "The DJ", bot=True))
     clomp_adapter, _ = _adapter_for(clomp, members)
     rune_adapter, _ = _adapter_for(rune, members)
-    assert _voice_name_gate_allows(clomp_adapter, 111, "check the pods") is True
     assert _voice_name_gate_allows(rune_adapter, 111, "check the pods") is True
+    assert _voice_name_gate_allows(clomp_adapter, 111, "check the pods") is False
+    # Single fleet bot + non-fleet third bot still allows unaddressed utterances.
+    human = members[0]
+    solo_clomp_adapter, _ = _adapter_for(clomp, [human, clomp, members[-1]])
+    assert _voice_name_gate_allows(solo_clomp_adapter, 111, "check the pods") is True
     # Fleet peer gating still works with the third bot present.
     assert _voice_name_gate_allows(clomp_adapter, 111, "Clomp, check the pods") is True
     assert _voice_name_gate_allows(rune_adapter, 111, "Clomp, check the pods") is False
+
+
+@pytest.mark.asyncio
+async def test_handle_voice_channel_input_unaddressed_only_rune_handles():
+    """romar#716: unaddressed utterance drops before echo/turn on Clomp, runs on Rune."""
+    clomp, rune, members = _two_bot_room()
+    rune_adapter, rune_text_ch = _adapter_for(rune, members)
+    clomp_adapter, clomp_text_ch = _adapter_for(clomp, members)
+
+    rune_runner = _DummyRunner(rune_adapter)
+    clomp_runner = _DummyRunner(clomp_adapter)
+
+    await rune_runner._handle_voice_channel_input(111, 2001, "Check the gateway logs")
+    await clomp_runner._handle_voice_channel_input(111, 2001, "Check the gateway logs")
+
+    clomp_text_ch.send.assert_not_awaited()
+    clomp_adapter.handle_message.assert_not_awaited()
+    rune_text_ch.send.assert_awaited_once()
+    rune_adapter.handle_message.assert_awaited_once()
 
 
 def test_exact_peer_name_outranks_own_vocative_variant():
