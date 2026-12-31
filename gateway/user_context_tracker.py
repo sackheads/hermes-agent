@@ -11,10 +11,12 @@ Reads have a hard timeout and degrade to no-injection on failure.
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import sqlite3
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -75,13 +77,13 @@ def _parse_num(config: dict[str, Any], key: str, default: int | float, cast: typ
         return default
     try:
         value = cast(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         logger.warning(
             "CROSS-CHANNEL: invalid %s=%r; falling back to default %s",
             key, raw, default,
         )
         return default
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         logger.warning(
             "CROSS-CHANNEL: invalid %s=%r; falling back to default %s",
             key, raw, default,
@@ -148,7 +150,16 @@ class UserContextTracker:
 
     def __init__(self, db_path: str | Path | None = None,
                  config: dict[str, Any] | None = None) -> None:
-        self._config = config or {}
+        if config is None:
+            self._config: Mapping[str, Any] = {}
+        elif isinstance(config, Mapping):
+            self._config = config
+        else:
+            logger.warning(
+                "CROSS-CHANNEL: invalid cross_channel config=%r (expected mapping); falling back to defaults",
+                config,
+            )
+            self._config = {}
 
         # Parse config before opening SQLite or starting the writer thread so a
         # malformed value can never leak resources or leave the feature disabled
