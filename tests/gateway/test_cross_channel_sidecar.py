@@ -757,3 +757,59 @@ def test_malformed_cross_channel_config_falls_back_without_leaking_threads(tmp_p
             t.shutdown()
         uct._trackers.clear()
         uct._trackers.update(saved)
+
+
+@pytest.mark.parametrize("bad_section", ["shadow", ["a", "b"], 42])
+def test_non_mapping_cross_channel_config_falls_back_with_warning(tmp_path, caplog, bad_section):
+    """romar#715: non-mapping cross_channel config falls back to defaults."""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="gateway.user_context_tracker"):
+        tracker = UserContextTracker(db_path=tmp_path / "tracker.db", config=bad_section)
+    try:
+        assert tracker._window_sec == 30 * 60
+        assert tracker._stale_sec == 2 * 3600
+        assert tracker._hint_len == 200
+        assert tracker._read_timeout == 0.05
+        assert tracker._venue_aware is True
+        warn_text = "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        assert "cross_channel config" in warn_text
+    finally:
+        tracker.shutdown()
+
+
+def test_non_finite_cross_channel_config_falls_back_with_warning(tmp_path, caplog):
+    """romar#715: inf and nan numeric config values fall back to defaults."""
+    import logging
+
+    bad_cfg = {
+        "window_minutes": float("inf"),
+        "stale_threshold_hours": float("nan"),
+        "recency_hint_length": float("inf"),
+        "read_timeout_sec": float("nan"),
+    }
+    with caplog.at_level(logging.WARNING, logger="gateway.user_context_tracker"):
+        tracker = UserContextTracker(db_path=tmp_path / "tracker.db", config=bad_cfg)
+    try:
+        assert tracker._window_sec == 30 * 60
+        assert tracker._stale_sec == 2 * 3600
+        assert tracker._hint_len == 200
+        assert tracker._read_timeout == 0.05
+        warn_text = "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        for key in bad_cfg:
+            assert key in warn_text
+    finally:
+        tracker.shutdown()
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="gateway.user_context_tracker"):
+        tracker2 = UserContextTracker(
+            db_path=tmp_path / "tracker2.db",
+            config={"read_timeout_sec": float("inf")},
+        )
+    try:
+        assert tracker2._read_timeout == 0.05
+        warn_text = "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        assert "read_timeout_sec" in warn_text
+    finally:
+        tracker2.shutdown()
