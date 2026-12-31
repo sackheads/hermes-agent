@@ -39,6 +39,8 @@ _VOICE_NAME_VARIANTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "clomp": (("klomp", "klump", "clomb", "plomp", "glomp"), ("clump", "clom")),
     "rune": (("roon", "ruen", "roone"), ("ruin", "runes")),
 }
+# Default voice responder when multiple fleet bots are present and neither is named (romar#716).
+_VOICE_DEFAULT_BOT = "rune"
 
 
 def _voice_bot_display_names(member: Any) -> list[str]:
@@ -104,8 +106,9 @@ def _voice_name_token_sets(names: list[str]) -> tuple[set[str], set[str]]:
 
 def _voice_name_gate_allows(adapter: Any, guild_id: int, transcript: str) -> bool:
     """In a multi-bot Discord voice channel, suppress utterances that name another
-    bot exclusively (romar#705). Single-bot channels, utterances naming both bots,
-    and utterances naming neither are allowed unchanged."""
+    bot exclusively (romar#705). When neither fleet bot is named and the default
+    responder (Rune) is present, only Rune replies (romar#716). Single-bot
+    channels and utterances naming both bots are allowed unchanged."""
     voice_clients = getattr(adapter, "_voice_clients", None)
     vc = voice_clients.get(guild_id) if isinstance(voice_clients, dict) else None
     channel = getattr(vc, "channel", None)
@@ -157,6 +160,15 @@ def _voice_name_gate_allows(adapter: Any, guild_id: int, transcript: str) -> boo
                 guild_id, getattr(peer, "display_name", None) or getattr(peer, "name", None),
             )
             return False
+    # Neither fleet bot was named: defer to the default responder if present (romar#716).
+    if _VOICE_DEFAULT_BOT not in self_any:
+        for peer, peer_any, _ in fleet_peers:
+            if _VOICE_DEFAULT_BOT in peer_any:
+                logger.info(
+                    "Voice name gate dropping unaddressed utterance for guild=%s: deferring to default bot %s",
+                    guild_id, getattr(peer, "display_name", None) or getattr(peer, "name", None),
+                )
+                return False
     return True
 # === VOICE NAME GATE END ===
 
