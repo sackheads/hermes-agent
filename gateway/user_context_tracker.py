@@ -64,8 +64,19 @@ _DEFAULT_STALE_THRESHOLD_HOURS = 2
 _DEFAULT_RECENCY_HINT_LENGTH = 200
 _DEFAULT_READ_TIMEOUT = 0.05  # 50ms hard limit for reads
 
+_MAX_WINDOW_MINUTES = 365 * 24 * 60
+_MAX_STALE_THRESHOLD_HOURS = 365 * 24
+_MAX_RECENCY_HINT_LENGTH = 10_000
+_MAX_READ_TIMEOUT = 60.0
 
-def _parse_num(config: dict[str, Any], key: str, default: int | float, cast: type) -> int | float:
+
+def _parse_num(
+    config: Mapping[str, Any],
+    key: str,
+    default: int | float,
+    cast: type,
+    max_value: int | float,
+) -> int | float:
     raw = config.get(key, default)
     if not raw:
         return default
@@ -83,7 +94,7 @@ def _parse_num(config: dict[str, Any], key: str, default: int | float, cast: typ
             key, raw, default,
         )
         return default
-    if not math.isfinite(value) or value <= 0:
+    if (isinstance(value, float) and not math.isfinite(value)) or value <= 0 or value > max_value:
         logger.warning(
             "CROSS-CHANNEL: invalid %s=%r; falling back to default %s",
             key, raw, default,
@@ -165,20 +176,20 @@ class UserContextTracker:
         # malformed value can never leak resources or leave the feature disabled
         # (romar#714). budget_minutes is intentionally ignored (no-op, romar#713).
         self._window_sec = (
-            int(_parse_num(self._config, "window_minutes", _DEFAULT_WINDOW_MINUTES, int)) * 60
+            int(_parse_num(self._config, "window_minutes", _DEFAULT_WINDOW_MINUTES, int, _MAX_WINDOW_MINUTES)) * 60
         )
         self._stale_sec = (
-            int(_parse_num(self._config, "stale_threshold_hours", _DEFAULT_STALE_THRESHOLD_HOURS, int)) * 3600
+            int(_parse_num(self._config, "stale_threshold_hours", _DEFAULT_STALE_THRESHOLD_HOURS, int, _MAX_STALE_THRESHOLD_HOURS)) * 3600
         )
         self._hint_len = int(_parse_num(
-            self._config, "recency_hint_length", _DEFAULT_RECENCY_HINT_LENGTH, int
+            self._config, "recency_hint_length", _DEFAULT_RECENCY_HINT_LENGTH, int, _MAX_RECENCY_HINT_LENGTH
         ))
         self._venue_aware = _parse_bool(self._config, "venue_aware", True)
         self._injection_mode = str(
             self._config.get("injection_mode", "shadow")
         )
         self._read_timeout = float(_parse_num(
-            self._config, "read_timeout_sec", _DEFAULT_READ_TIMEOUT, float
+            self._config, "read_timeout_sec", _DEFAULT_READ_TIMEOUT, float, _MAX_READ_TIMEOUT
         ))
 
         self._db_path = self._resolve_db_path(db_path)
