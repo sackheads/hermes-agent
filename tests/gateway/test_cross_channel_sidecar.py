@@ -851,3 +851,35 @@ def test_out_of_range_cross_channel_config_falls_back_with_warning(tmp_path, cap
             assert key in warn_text
     finally:
         tracker.shutdown()
+
+
+@pytest.mark.parametrize(
+    "key,limit,over,attr,scale,default",
+    [
+        ("window_minutes", 365 * 24 * 60, 365 * 24 * 60 + 1, "_window_sec", 60, 30 * 60),
+        ("stale_threshold_hours", 365 * 24, 365 * 24 + 1, "_stale_sec", 3600, 2 * 3600),
+        ("recency_hint_length", 10_000, 10_001, "_hint_len", 1, 200),
+        ("read_timeout_sec", 60.0, 61.0, "_read_timeout", 1.0, 0.05),
+    ],
+)
+def test_cross_channel_numeric_bounds_exact(tmp_path, caplog, key, limit, over, attr, scale, default):
+    """romar#720: exact max limit is accepted; limit+1 falls back to default with warning."""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="gateway.user_context_tracker"):
+        ok_tracker = UserContextTracker(db_path=tmp_path / "ok.db", config={key: limit})
+    try:
+        assert getattr(ok_tracker, attr) == limit * scale
+        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    finally:
+        ok_tracker.shutdown()
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="gateway.user_context_tracker"):
+        over_tracker = UserContextTracker(db_path=tmp_path / "over.db", config={key: over})
+    try:
+        assert getattr(over_tracker, attr) == default
+        warn_text = "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        assert key in warn_text
+    finally:
+        over_tracker.shutdown()
